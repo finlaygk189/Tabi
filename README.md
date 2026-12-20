@@ -10,6 +10,14 @@ A trip planner for planning with friends, running on my own server over Tailscal
   - **Splitting:** equally, by exact amounts (put it all against one person if they owe the lot), or **by item**. One person can pay, or several can each pay part.
   - **Receipts:** take a photo and Tabi reads the items and total (Tesseract, English, Chinese and Japanese; best effort, so check it). Tap who had each item; service, tax and tips are shared in proportion. The photo is kept with the cost, shrunk and with location data removed.
   - **Paying back:** each cost shows who owes what, and either of you can tap **Paid ✓** once it's paid. **Mark as paid** in Who owes who squares everything up in one go.
+- **Budget:** a daily spending budget each, in the local money. Money shows what's left today and whether the trip is over or under so far, counting your share of every cost.
+- **Weather:** each day's forecast for its city on the plan, up to about two weeks ahead (Open-Meteo).
+- **Diary:** a few lines and photos for each day (tap a day). Everyone on the trip writes their own; **Diary** on the plan shows them all, day by day.
+- **Phrase cards:** "Hello", "How much is this?" and your own phrases, shown big on screen. Places can have their name and address in the local language, with **Show to driver** for taxis.
+- **Checklists:** ready-made to-dos for China, a Japan working holiday and packing.
+- **Calendar link:** subscribe to a trip in your phone's calendar (bookings, cities and planned places). Trip dates also show in Yotei as time off.
+- **Phone reminders** (ntfy): when someone else adds a cost, 2 hours before flights and trains, and each morning of the trip with the day's plan and check-outs. Each person sets their own topic in Settings.
+- **Sekai button:** jumps to your own Sekai on the server (a mate's own copy for them).
 - **Savings:** a trip can show your savings goal from Yotei. Only the server's owner sees it.
 - **No signal:** opened from the home screen on the secure address, the last copy of each trip stays readable abroad or on a plane. Changes need signal.
 

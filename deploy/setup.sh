@@ -112,10 +112,26 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now tabi
 sudo systemctl restart tabi
 
-echo "Setting up nightly backups (03:50)..."
+echo "Setting up nightly backups (03:50) and phone reminders (every 10 minutes)..."
 LINE="50 3 * * * bash $APP_DIR/deploy/backup.sh >/dev/null 2>&1"
-EXISTING="$(crontab -l 2>/dev/null | grep -v "$APP_DIR/deploy/backup.sh" || true)"
-printf '%s\n%s\n' "$EXISTING" "$LINE" | sed '/^$/d' | crontab -
+REMIND="*/10 * * * * cd $APP_DIR/backend && .venv/bin/flask --app app remind >/dev/null 2>&1"
+EXISTING="$(crontab -l 2>/dev/null | grep -v "$APP_DIR/deploy/backup.sh" | grep -v "$APP_DIR/backend && .venv/bin/flask --app app remind" || true)"
+printf '%s\n%s\n%s\n' "$EXISTING" "$LINE" "$REMIND" | sed '/^$/d' | crontab -
+
+# Your phone reminders go to the same ntfy topic as Yotei's, unless you've set one in Tabi already.
+if [ -f "$HOME/Yotei/backend/yotei.db" ]; then
+  python3 - "$APP_DIR/backend/tabi.db" "$HOME/Yotei/backend/yotei.db" <<'PY' || true
+import sqlite3, sys
+row = sqlite3.connect(sys.argv[2]).execute("SELECT value FROM settings WHERE key = 'ntfy_topic'").fetchone()
+if row and row[0]:
+    db = sqlite3.connect(sys.argv[1])
+    if not db.execute("SELECT value FROM user_settings WHERE user_id = 1 AND key = 'ntfy_topic' AND value != ''").fetchone():
+        db.execute("INSERT INTO user_settings (user_id, key, value) VALUES (1, 'ntfy_topic', ?) "
+                   "ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value", (row[0],))
+        db.commit()
+        print("Tabi's reminders for you use Yotei's ntfy topic.")
+PY
+fi
 
 # Add (or correct) Tabi's tile on the hub.
 if [ -f "$HOME/hub/apps.json" ]; then

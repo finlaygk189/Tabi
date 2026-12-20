@@ -174,17 +174,19 @@ function tripSheet(t) {
   const local = select(cur, t ? t.local_currency : 'GBP');
   const rate = input('number', t ? t.fx_manual : '', { step: 'any', inputmode: 'decimal', placeholder: 'Leave empty for today\'s rate' });
   const notes = h('textarea', {}, t ? t.notes || '' : '');
+  const budget = input('number', t ? t.daily_budget : '', { step: 'any', inputmode: 'decimal', min: 0, placeholder: 'Leave empty for none' });
   const sav = check('Show my savings goal from Yotei (only you see it)', t ? t.link_savings : false);
   openSheet(t ? 'Trip details' : 'New trip',
     h('div', { class: 'grid2' }, field('Name', name), field('Flag or emoji', emoji)),
     h('div', { class: 'grid2' }, field('From', start), field('To', end)),
     h('div', { class: 'grid2' }, field('Your money', home), field('Money there', local)),
     field('Exchange rate: 1 of your money = ? of theirs', rate),
+    field('Daily spending budget each, in the money there', budget),
     field('Notes', notes),
     state.me.is_admin ? sav.el : null,
     h('button', { class: 'primary', onclick: async () => {
       const payload = { name: name.value, emoji: emoji.value, start_date: start.value, end_date: end.value, home_currency: home.value,
-        local_currency: local.value, fx_manual: rate.value, notes: notes.value, ...(state.me.is_admin ? { link_savings: sav.box.checked } : {}) };
+        local_currency: local.value, fx_manual: rate.value, daily_budget: budget.value || null, notes: notes.value, ...(state.me.is_admin ? { link_savings: sav.box.checked } : {}) };
       const r = await run(() => api(t ? `/api/trips/${t.id}` : '/api/trips', { method: t ? 'PUT' : 'POST', body: payload }), 'Saved.');
       if (!r) return;
       closeSheet();
@@ -250,7 +252,7 @@ async function renderPlan() {
 
   if (t.days.length) {
     parts.push(h('div', { class: 'row between', style: 'margin:22px 2px 0' }, h('div', { class: 'section-title', style: 'margin:0' }, 'Day by day'),
-      h('button', { class: 'link', onclick: () => citySheet() }, 'Set cities')));
+      h('div', { class: 'row' }, h('button', { class: 'link', onclick: () => diarySheet() }, 'Diary'), h('button', { class: 'link', onclick: () => citySheet() }, 'Set cities'))));
     const byDay = (iso) => [
       ...t.bookings.filter((b) => b.starts && b.starts.slice(0, 10) === iso).map((b) => ({ time: b.starts.slice(11, 16), text: `${BOOKING_ICONS[b.kind]} ${b.title}` })),
       ...t.places.filter((p) => p.date === iso).map((p) => ({ time: p.time || '', text: `${PLACE_ICONS[p.kind]} ${p.name}${p.done ? ' ✓' : ''}` })),
@@ -261,12 +263,32 @@ async function renderPlan() {
       if (d.city !== lastCity) { parts.push(h('div', { class: 'city-run', style: d.city ? `color:${cityColour(d.city)}` : null }, d.city || 'Somewhere')); lastCity = d.city; }
       const lines = byDay(d.date);
       parts.push(h('button', { class: `day${d.date === today ? ' today' : ''}`, onclick: () => daySheet(d) },
-        h('div', { class: 'when' }, h('b', {}, niceDate(d.date)), d.city ? h('span', { class: 'city', style: `color:${cityColour(d.city)}` }, d.city) : null),
+        h('div', { class: 'when' }, h('b', {}, niceDate(d.date)), d.city ? h('span', { class: 'city', style: `color:${cityColour(d.city)}` }, d.city) : null,
+          h('span', { class: 'wx', 'data-wx': d.date })),
         lines.length ? lines.map((l) => h('div', { class: 'line' }, h('time', {}, l.time), h('span', {}, l.text))) : h('div', { class: 'empty-day' }, 'Nothing planned yet'),
         d.notes ? h('div', { class: 'hint' }, d.notes) : null));
     }
   }
   fill(view, parts);
+  drawWeather(t);
+}
+
+// Forecasts for the next two weeks of the trip, kept for an hour so flicking between tabs doesn't refetch.
+async function drawWeather(t) {
+  const today = todayISO(), soon = new Date(Date.now() + 16 * 864e5).toISOString().slice(0, 10);
+  if (!t.days.some((d) => d.city && d.date >= today && d.date <= soon)) return;
+  const kept = state.weather && state.weather.trip === t.id && Date.now() - state.weather.at < 3600e3 ? state.weather.days : null;
+  let days = kept;
+  if (!days) {
+    try { days = await api(`/api/trips/${t.id}/weather`); } catch { return; }
+    state.weather = { trip: t.id, at: Date.now(), days };
+  }
+  for (const el of view.querySelectorAll('[data-wx]')) {
+    const w = days[el.dataset.wx];
+    if (!w) continue;
+    el.textContent = `${w.icon} ${w.max}°/${w.min}°${w.rain >= 30 ? ` · ${w.rain}% rain` : ''}`;
+    el.title = `${w.words} in ${w.city}`;
+  }
 }
 
 function savingsCard() {
@@ -303,8 +325,62 @@ function daySheet(d) {
       unplanned.slice(0, 12).map((p) => h('button', { class: 'secondary', style: 'margin-bottom:6px;text-align:left;justify-content:flex-start', onclick: async () => {
         if (await run(() => api(`/api/places/${p.id}`, { method: 'PUT', body: { date: d.date } }), `${p.name} added.`)) { await loadTrip(); daySheet(state.trip.days.find((x) => x.date === d.date)); render(); }
       } }, `+ ${PLACE_ICONS[p.kind]} ${p.name}${p.must ? ' ★' : ''}`))] : null,
-    h('button', { class: 'link', onclick: () => placeSheet(null, { date: d.date, city: d.city }) }, '+ New place for this day'));
+    h('button', { class: 'link', onclick: () => placeSheet(null, { date: d.date, city: d.city }) }, '+ New place for this day'),
+    diaryBox(d.date));
   sheetOnClose = () => render();
+}
+
+// ---------- Diary ----------
+
+function photoGrid(photos, mine, after) {
+  return photos.length ? h('div', { class: 'photo-grid' }, photos.map((p) => h('div', { class: 'ph' },
+    h('a', { href: `/api/diary-photos/${p.id}`, target: '_blank', rel: 'noopener' }, h('img', { src: `/api/diary-photos/${p.id}`, alt: 'Diary photo', loading: 'lazy' })),
+    mine ? h('button', { class: 'ph-x', 'aria-label': 'Remove photo', onclick: async () => {
+      if (!confirm('Remove this photo?')) return;
+      if (await run(() => api(`/api/diary-photos/${p.id}`, { method: 'DELETE' }), 'Removed.')) after();
+    } }, '✕') : null))) : null;
+}
+
+// In a day's sheet: your own entry to write, with photos, and what the others wrote that day.
+function diaryBox(day) {
+  const t = state.trip, box = h('div', { class: 'stack' }, h('div', { class: 'section-title' }, 'Diary'), h('p', { class: 'hint' }, 'Loading…'));
+  const draw = async () => {
+    let all;
+    try { all = await api(`/api/trips/${t.id}/diary`); } catch (e) { fill(box, h('div', { class: 'section-title' }, 'Diary'), h('p', { class: 'hint' }, e.message)); return; }
+    const mine = all.find((x) => x.date === day && x.mine), others = all.filter((x) => x.date === day && !x.mine);
+    const txt = h('textarea', { placeholder: 'What happened today? Food, views, funny moments…', rows: 4 }, (mine && mine.text) || '');
+    const pics = h('input', { type: 'file', accept: 'image/*', multiple: true, hidden: true });
+    pics.addEventListener('change', async () => {
+      if (!pics.files.length) return;
+      const form = new FormData(); for (const f of pics.files) form.append('photo', f);
+      toast('Adding photos…');
+      const r = await fetch(`/api/trips/${t.id}/diary/${day}/photos`, { method: 'POST', body: form, credentials: 'same-origin' }).catch(() => null);
+      toast(r && r.ok ? 'Photos added.' : 'The photos didn\'t upload.'); draw();
+    });
+    fill(box, h('div', { class: 'section-title' }, t.shared ? 'Your diary' : 'Diary'), txt,
+      photoGrid(mine ? mine.photos : [], true, draw),
+      h('div', { class: 'btn-row' },
+        h('button', { class: 'secondary', onclick: async () => { if (await run(() => api(`/api/trips/${t.id}/diary/${day}`, { method: 'PUT', body: { text: txt.value } }), 'Diary saved.')) draw(); } }, 'Save diary'),
+        h('button', { class: 'secondary', onclick: () => pics.click() }, '📷 Add photos')), pics,
+      others.map((o) => h('div', { class: 'card diary-entry' }, h('b', {}, o.user_name), o.text ? h('p', {}, o.text) : null, photoGrid(o.photos, false, draw))));
+  };
+  draw();
+  return box;
+}
+
+// The whole diary, day by day, from everyone on the trip.
+async function diarySheet() {
+  const t = state.trip;
+  openSheet('Trip diary', h('p', { class: 'hint' }, 'Loading…'));
+  let all;
+  try { all = await api(`/api/trips/${t.id}/diary`); } catch (e) { openSheet('Trip diary', h('p', { class: 'hint' }, e.message)); return; }
+  all = all.filter((e) => e.text || e.photos.length);
+  const days = [...new Set(all.map((e) => e.date))];
+  openSheet('Trip diary',
+    days.length ? days.map((d) => [h('div', { class: 'section-title' }, niceDate(d)),
+      all.filter((e) => e.date === d).map((e) => h('div', { class: 'card diary-entry' }, t.shared ? h('b', {}, e.mine ? 'You' : e.user_name) : null,
+        e.text ? h('p', {}, e.text) : null, photoGrid(e.photos, false, diarySheet)))])
+      : h('p', { class: 'hint' }, 'Nothing yet. Tap a day in the plan and write a few lines about it, with photos.'));
 }
 
 function citySheet() {
@@ -335,7 +411,8 @@ function renderPlaces() {
     cities.length > 1 ? h('div', { class: 'chips' }, chip(null, 'Every city', !c, () => { state.cityFilter = null; renderPlaces(); }),
       cities.map((x) => chip(x, x, c === x, () => { state.cityFilter = x; renderPlaces(); }))) : null,
     mapOf(shown),
-    h('button', { class: 'primary', style: 'margin:12px 0', onclick: () => placeSheet(null, c ? { city: c } : {}) }, '+ Add a place'),
+    h('div', { class: 'btn-row', style: 'margin:12px 0' }, h('button', { class: 'primary', onclick: () => placeSheet(null, c ? { city: c } : {}) }, '+ Add a place'),
+      h('button', { class: 'secondary', onclick: () => phrasesSheet() }, '🗣️ Phrase cards')),
     shown.map((p) => {
       const voteBtn = h('button', { class: 'vote', 'aria-pressed': String(p.voted), 'aria-label': p.voted ? 'Take back your vote' : 'Vote for this',
         title: p.voters.map(nameOf).join(', ') || 'No votes yet',
@@ -349,7 +426,8 @@ function renderPlaces() {
             p.cost ? money(p.cost, t.local_currency) : null].filter(Boolean).join(' · ')),
           p.notes ? h('div', { class: 'sub' }, p.notes) : null,
           others.length && p.votes ? h('div', { class: 'sub' }, `♥ ${p.voters.map(nameOf).join(', ')}`) : null,
-          p.link ? h('a', { href: p.link, target: '_blank', rel: 'noopener', class: 'sub', style: 'color:var(--accent-text)' }, 'Link') : null),
+          p.link ? h('a', { href: p.link, target: '_blank', rel: 'noopener', class: 'sub', style: 'color:var(--accent-text)' }, 'Link') : null,
+          p.local_name || p.local_address ? h('button', { class: 'link', style: 'padding:0;min-height:0;font-size:13px', onclick: () => showCard(p.local_name || p.name, p.local_address, p.name) }, '🚕 Show to driver') : null),
         h('div', { class: 'side' }, others.length ? voteBtn : null,
           h('button', { class: 'tick-sm', 'aria-pressed': String(!!p.done), 'aria-label': p.done ? 'Not done after all' : 'Mark as done',
             onclick: async () => { if (await run(() => api(`/api/places/${p.id}`, { method: 'PUT', body: { done: !p.done } }))) reload(); } }, '✓')));
@@ -369,6 +447,8 @@ function placeSheet(p, preset = {}) {
   const cost = input('number', v.cost, { inputmode: 'decimal', step: 'any', placeholder: `Each, in ${t.local_currency}` });
   const link = input('url', v.link, { placeholder: 'https://…' });
   const notes = h('textarea', { placeholder: 'Opening times, how to get there, tickets…' }, v.notes || '');
+  const lname = input('text', v.local_name, { maxlength: 120, placeholder: 'e.g. 天坛', lang: 'zh' });
+  const laddr = h('textarea', { maxlength: 300, placeholder: 'The address in the local language, for taxis', rows: 2 }, v.local_address || '');
   let pin = v.lat != null ? { lat: v.lat, lon: v.lon } : null;
   const pinBox = h('div');
   const q = input('search', '', { placeholder: 'Search the map, e.g. Temple of Heaven Beijing', class: 'search' });
@@ -396,8 +476,10 @@ function placeSheet(p, preset = {}) {
     h('div', { class: 'section-title' }, 'On the map'), pinBox, h('div', { class: 'copy-box' }, q, h('button', { class: 'secondary', onclick: search }, 'Find on map')), results,
     h('div', { class: 'section-title' }, 'When'), h('div', { class: 'grid2' }, field('Day', day), field('Time', time)),
     field('Rough cost', cost), field('Link', link), field('Notes', notes),
+    h('div', { class: 'section-title' }, 'For taxi drivers'), h('p', { class: 'hint', style: 'margin-top:-6px' }, 'Paste the name and address in the local language and "Show to driver" shows them big on your screen.'),
+    field('Name there', lname), field('Address there', laddr),
     h('button', { class: 'primary', onclick: async () => {
-      const body = { name: name.value, city: city.value, kind: kind.value, must: must.box.checked, date: day.value, time: time.value,
+      const body = { local_name: lname.value, local_address: laddr.value, name: name.value, city: city.value, kind: kind.value, must: must.box.checked, date: day.value, time: time.value,
         cost: cost.value, link: link.value, notes: notes.value, lat: pin ? pin.lat : null, lon: pin ? pin.lon : null };
       if (await run(() => api(p ? `/api/places/${p.id}` : `/api/trips/${t.id}/places`, { method: p ? 'PUT' : 'POST', body }), 'Saved.')) { closeSheet(); reload(); }
     } }, p ? 'Save' : 'Add place'),
@@ -405,6 +487,37 @@ function placeSheet(p, preset = {}) {
       if (!confirm(`Delete ${p.name}?`)) return;
       if (await run(() => api(`/api/places/${p.id}`, { method: 'DELETE' }), 'Deleted.')) { closeSheet(); reload(); }
     } }, 'Delete place') : null);
+}
+
+// ---------- Phrase cards ----------
+
+// Full screen, big text, so a driver or waiter can read it off your phone.
+function showCard(local, extra, english) {
+  const el = h('div', { class: 'show-card', role: 'dialog', 'aria-label': english || 'Phrase', tabindex: '-1' },
+    h('div', { class: 'local' }, local), extra ? h('div', { class: 'extra' }, extra) : null,
+    english ? h('div', { class: 'en' }, english) : null, h('div', { class: 'tap' }, 'Tap anywhere to close'));
+  const close = () => { el.remove(); document.removeEventListener('keydown', esc); };
+  const esc = (e) => { if (e.key === 'Escape') close(); };
+  el.addEventListener('click', close); document.addEventListener('keydown', esc);
+  (sheet.open ? sheet : document.body).append(el); el.focus();
+}
+
+function phrasesSheet() {
+  const t = state.trip;
+  const en = input('text', '', { maxlength: 200, placeholder: 'In English' });
+  const loc = h('textarea', { maxlength: 400, rows: 2, placeholder: 'In the local language (paste from a translator)' });
+  const again = async () => { await loadTrip(); phrasesSheet(); };
+  openSheet('Phrase cards',
+    h('p', { class: 'hint' }, 'Tap a card to show it big. They\'re saved on your phone too, so they work with no signal.'),
+    t.phrases.length ? t.phrases.map((x) => h('div', { class: 'phrase' },
+      h('button', { class: 'phrase-main', onclick: () => showCard(x.local, x.note, x.english) }, h('span', { class: 'local' }, x.local), h('span', { class: 'small muted' }, x.english)),
+      h('button', { class: 'link', 'aria-label': `Delete ${x.english}`, onclick: async () => { if (await run(() => api(`/api/phrases/${x.id}`, { method: 'DELETE' }))) again(); } }, '✕')))
+      : h('p', { class: 'hint' }, 'No phrases yet.'),
+    h('button', { class: 'secondary', onclick: async () => { if (await run(() => api(`/api/trips/${t.id}/phrases/starter`, { method: 'POST' }), 'Added the basics.')) again(); } }, '+ Add the basics (hello, thank you, how much…)'),
+    h('div', { class: 'section-title' }, 'Your own'), field('English', en), field('Local language', loc),
+    h('button', { class: 'primary', onclick: async () => {
+      if (await run(() => api(`/api/trips/${t.id}/phrases`, { method: 'POST', body: { english: en.value, local: loc.value } }), 'Added.')) again();
+    } }, 'Add phrase'));
 }
 
 // ---------- Bookings and to-dos ----------
@@ -443,6 +556,11 @@ function renderBookings() {
         h('span', { class: 't' }, x.text, x.who || x.due ? h('span', { class: 'small muted' }, ` · ${[x.who ? nameOf(x.who) : null, x.due ? `by ${niceDate(x.due)}` : null].filter(Boolean).join(', ')}`) : null),
         h('button', { class: 'link', 'aria-label': `Change ${x.text}`, onclick: () => todoSheet(x) }, 'Edit'))),
       h('div', { class: 'copy-box', style: 'margin-top:8px' }, todo, h('button', { class: 'secondary', onclick: addTodo }, 'Add'))),
+    h('div', { class: 'chips', style: 'margin-top:10px' }, h('span', { class: 'small muted' }, 'Ready-made lists:'),
+      [['china', '🇨🇳 China'], ['japan', '🇯🇵 Japan working holiday'], ['packing', '🎒 Packing']].map(([k, l]) => h('button', { class: 'chip', onclick: async () => {
+        const r = await run(() => api(`/api/trips/${t.id}/todos/template`, { method: 'POST', body: { name: k } }));
+        if (r) { toast(r.added ? `Added ${r.added} to do${r.added === 1 ? '' : 's'}.` : 'You already have all of those.'); reload(); }
+      } }, `+ ${l}`))),
     h('p', { class: 'hint', style: 'margin:14px 2px' }, 'Tip: open Tabi once with signal before you fly. It keeps a copy of the trip, so bookings and reference numbers still show with no signal.'));
 }
 
@@ -504,6 +622,7 @@ function renderMoney() {
       h('div', { class: 'small muted', style: 'margin-bottom:8px' }, m.rate ? `${money(1, home)} = ${money(m.rate, local)} (${m.rate_date === 'set by hand' ? 'your own rate' : `European Central Bank, ${m.rate_date}`})` : 'No exchange rate yet. Set one in the trip details.'),
       h('div', { class: 'convert' }, a, h('span', {}, '⇄'), b)));
   }
+  parts.push(budgetCard(t));
   parts.push(h('div', { class: 'section-title' }, 'So far'),
     h('div', { class: 'money-top' },
       h('div', { class: 'stat' }, h('div', { class: 'k' }, 'Trip total'), h('div', { class: 'v' }, money(m.total, home))),
@@ -541,6 +660,24 @@ function renderMoney() {
       : h('p', { class: 'hint' }, 'No costs yet. Add flights, hotels, meals and anything you pay for each other.'),
     m.unconverted ? h('p', { class: 'hint' }, `${m.unconverted} cost${m.unconverted > 1 ? 's' : ''} couldn't be converted (no exchange rate), so ${m.unconverted > 1 ? 'they\'re' : 'it\'s'} left out of the totals.`) : null);
   fill(view, parts);
+}
+
+function budgetCard(t) {
+  const b = t.money.budget;
+  if (!b) return h('button', { class: 'link', style: 'margin-top:6px', onclick: () => tripSheet(t) }, '+ Set a daily spending budget');
+  const cur = b.currency;
+  const bar = (used, of) => { const pct = of > 0 ? Math.min(100, Math.round((100 * used) / of)) : 0; return h('div', { class: `bar${used > of ? ' over' : ''}` }, h('span', { style: `width:${pct}%` })); };
+  return h('div', {}, h('div', { class: 'section-title' }, 'Budget'), h('div', { class: 'card budget' },
+    b.left_today != null ? [
+      h('div', { class: 'row between' }, h('b', {}, 'Today'), h('span', { class: 'small muted' }, `${money(b.daily, cur)} a day`)),
+      h('div', { class: 'big-num' }, b.left_today >= 0 ? `${money(b.left_today, cur)} left` : `${money(-b.left_today, cur)} over`),
+      bar(b.today, b.daily),
+      h('p', { class: 'hint' }, `Your share of today's costs: ${money(b.today, cur)}.`)] : null,
+    b.days ? [h('div', { class: 'row between', style: b.left_today != null ? 'margin-top:12px' : null }, h('b', {}, `Trip so far (${b.days} day${b.days === 1 ? '' : 's'})`),
+      h('span', { class: 'small muted' }, `${money(b.spent, cur)} of ${money(b.allowed, cur)}`)), bar(b.spent, b.allowed),
+      h('p', { class: 'hint' }, b.spent <= b.allowed ? `${money(b.allowed - b.spent, cur)} under budget.` : `${money(b.spent - b.allowed, cur)} over budget.`)]
+      : h('p', { class: 'hint' }, `${money(b.daily, cur)} a day each${b.trip_total ? `, ${money(b.trip_total, cur)} for the whole trip` : ''}. It counts your share of costs once the trip starts.`),
+    h('button', { class: 'link', style: 'padding:0;min-height:0;margin-top:6px', onclick: () => tripSheet(t) }, 'Change budget')));
 }
 
 function expenseRow(e) {
@@ -795,6 +932,7 @@ async function openSettings() {
   if (t) drawPeople();
   openSheet('Settings',
     t ? [h('div', { class: 'section-title' }, t.name), h('button', { class: 'secondary', onclick: () => tripSheet(state.trip) }, 'Trip details, dates and money'),
+      calendarBox(t),
       h('div', { class: 'section-title' }, 'Who\'s on this trip'), peopleBox, inviteBox] : null,
     h('div', { class: 'section-title' }, 'You'),
     h('div', { class: 'grid2' }, field('Your name', dn), field('Username', un)),
@@ -805,6 +943,7 @@ async function openSettings() {
       const r = await run(() => api('/api/me', { method: 'PUT', body: { display_name: dn.value, username: un.value, sekai_url: sk.value, ...(pw.value ? { password: pw.value } : {}) } }), 'Saved.');
       if (r) { state.me = r; pw.value = ''; drawSwitch(); }
     } }, 'Save'),
+    alertsBox(),
     h('div', { class: 'section-title' }, 'Appearance'), field('Theme', theme),
     st.is_admin ? updateSection(st) : null,
     h('button', { class: 'secondary', style: 'margin-top:12px', onclick: async () => {
@@ -815,6 +954,39 @@ async function openSettings() {
     h('p', { class: 'hint' }, `Version ${st.version || 'unknown'}. Maps © OpenStreetMap contributors. Exchange rates: European Central Bank via Frankfurter.`));
 }
 document.getElementById('settings-btn').addEventListener('click', openSettings);
+
+// A private link your phone's calendar can subscribe to: bookings, cities and planned places.
+function calendarBox(t) {
+  const box = h('div', { class: 'stack' });
+  const draw = (path) => {
+    const url = `${location.origin}${path}`;
+    const shown = input('text', url, { readonly: true, 'aria-label': 'Calendar link' });
+    fill(box, h('div', { class: 'copy-box' }, shown, h('button', { class: 'secondary', onclick: async () => { if (await copyText(url)) toast('Link copied.'); else { shown.select(); toast('Press and hold the link to copy it.'); } } }, 'Copy')),
+      h('p', { class: 'hint' }, 'iPhone: Settings › Apps › Calendar › Calendar Accounts › Add Account › Other › Add Subscribed Calendar, and paste it. Google Calendar: Other calendars › From URL. It updates while Tailscale is on. Anyone with the link can see the trip, so keep it to yourself.'),
+      h('button', { class: 'link', style: 'align-self:flex-start;padding:0;min-height:0', onclick: async () => {
+        if (!confirm('Make a new link? The old one stops working, so calendars using it need the new one.')) return;
+        try { draw((await api(`/api/trips/${t.id}/calendar-link?new=1`)).path); toast('New link made.'); } catch (e) { toast(e.message); }
+      } }, 'Make a new link'));
+  };
+  fill(box, h('button', { class: 'secondary', onclick: async () => { try { draw((await api(`/api/trips/${t.id}/calendar-link`)).path); } catch (e) { toast(e.message); } } }, '📅 Add the trip to your phone\'s calendar'));
+  return box;
+}
+
+// Phone reminders through ntfy: costs others add, leaving for flights and trains, check-out and the morning plan.
+function alertsBox() {
+  const box = h('div', { class: 'stack' }, h('div', { class: 'section-title' }, 'Phone reminders'));
+  api('/api/me/alerts').then((a) => {
+    const topic = input('text', a.topic, { maxlength: 64, autocapitalize: 'none', placeholder: 'e.g. finlay-tabi-7k2q' });
+    const costs = check('When someone else adds a cost', a.costs), travel = check('2 hours before flights, trains and tickets', a.travel),
+      morning = check('Each morning of the trip: the day\'s plan and check-outs', a.morning);
+    box.append(h('p', { class: 'hint', style: 'margin-top:-6px' }, 'Install the ntfy app, subscribe to a topic name only you know, and put the same name here.'),
+      field('ntfy topic', topic), costs.el, travel.el, morning.el,
+      h('div', { class: 'btn-row' },
+        h('button', { class: 'secondary', onclick: () => run(() => api('/api/me/alerts', { method: 'PUT', body: { topic: topic.value, costs: costs.box.checked, travel: travel.box.checked, morning: morning.box.checked } }), 'Saved.') }, 'Save'),
+        h('button', { class: 'secondary', onclick: () => run(() => api('/api/me/alerts/test', { method: 'POST' }), 'Sent. Check your phone.') }, 'Send a test')));
+  }).catch((e) => box.append(h('p', { class: 'hint' }, e.message)));
+  return box;
+}
 
 // Top right: a button over to your own Sekai (yours, or a mate's own copy), and the hub for the owner.
 function drawSwitch() {

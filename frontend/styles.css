@@ -73,7 +73,6 @@ h1 { margin: 2px 0 0; font-size: 26px; font-weight: 800; letter-spacing: -0.02em
 
 /* Shared bits */
 .card { background: var(--card); border-radius: var(--radius); padding: 14px; }
-.stack { display: flex; flex-direction: column; gap: 10px; }
 .row { display: flex; align-items: center; gap: 10px; }
 .between { justify-content: space-between; }
 .muted { color: var(--muted); }
@@ -216,3 +215,27 @@ dialog.sheet::backdrop { background: rgba(0,0,0,0.45); }
 .debt.done span { color: var(--muted); }
 .tick-sm.wide { width: auto; padding: 0 12px; font-weight: 700; font-size: 13px; }
 .btn-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+
+/* Budget, weather, diary, phrase cards */
+.day .when { justify-content: flex-start; flex-wrap: wrap; }
+.day .when .city { margin-left: auto; }
+.wx { font-size: 13px; font-weight: 600; color: var(--muted); white-space: nowrap; }
+.budget .bar { height: 10px; border-radius: 99px; background: var(--soft); overflow: hidden; margin-top: 4px; }
+.budget .bar span { display: block; height: 100%; background: var(--accent); border-radius: 99px; }
+.budget .big-num { font-size: 22px; font-weight: 800; margin: 4px 0 6px; }
+.bar.over span { background: #DC2626; }
+.photo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 6px; }
+.photo-grid .ph { position: relative; aspect-ratio: 1; border-radius: 10px; overflow: hidden; background: var(--line); }
+.photo-grid img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.ph-x { position: absolute; top: 4px; right: 4px; width: 28px; height: 28px; border-radius: 50%; border: none; background: rgba(0,0,0,.6); color: #fff; font-size: 13px; }
+.diary-entry { display: flex; flex-direction: column; gap: 6px; }
+.diary-entry p { margin: 0; white-space: pre-wrap; line-height: 1.5; }
+.phrase { display: flex; align-items: center; gap: 6px; background: var(--card); border-radius: var(--radius); padding: 4px 4px 4px 0; }
+.phrase-main { flex: 1; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; border: none; background: none; color: var(--ink); padding: 10px 14px; min-height: 56px; }
+.phrase-main .local { font-size: 20px; font-weight: 700; }
+.show-card { position: fixed; inset: 0; z-index: 100; background: #fff; color: #111; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 18px; padding: 32px 24px calc(32px + env(safe-area-inset-bottom)); text-align: center; outline: none; }
+.show-card .local { font-size: clamp(40px, 12vw, 96px); font-weight: 800; line-height: 1.2; word-break: break-word; }
+.show-card .extra { font-size: clamp(22px, 6vw, 44px); font-weight: 600; line-height: 1.35; white-space: pre-wrap; }
+.show-card .en { font-size: 17px; color: #555; }
+.show-card .tap { position: absolute; bottom: calc(16px + env(safe-area-inset-bottom)); font-size: 13px; color: #888; }
+.stack { display: flex; flex-direction: column; gap: 10px; }
