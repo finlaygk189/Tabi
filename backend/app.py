@@ -4,6 +4,7 @@ Runs next to Yotei on the same server, reachable over Tailscale. The owner logs 
 travel mates join a trip with an invite link and get their own login. Each trip is only visible to its members.
 A trip can show the owner's savings goal from Yotei (only to the owner).
 """
+import io
 import json
 import os
 import secrets
@@ -14,7 +15,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 from dotenv import load_dotenv
-from flask import Flask, g, jsonify, redirect, request, session
+from flask import Flask, g, jsonify, redirect, request, send_from_directory, session
 from werkzeug.security import check_password_hash, generate_password_hash
 
 load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".env"))
@@ -31,6 +32,7 @@ BOOKING_KINDS = {"flight", "train", "stay", "ticket", "visa", "insurance", "othe
 EXPENSE_CATS = {"travel", "stay", "food", "activities", "shopping", "other"}
 
 app = Flask(__name__, static_folder=FRONTEND, static_url_path="")
+app.config["MAX_CONTENT_LENGTH"] = 25 * 1024 * 1024
 app.teardown_appcontext(db.close_db)
 db.init_db()
 
@@ -503,7 +505,11 @@ def get_trip(tid):
     out["expenses"] = db.rows(conn.execute("SELECT * FROM expenses WHERE trip_id = ? ORDER BY COALESCE(date, created_at) DESC, id DESC", (tid,)))
     for e in out["expenses"]:
         e["split"] = json.loads(e["split"])
-    out["money"] = _money(conn, t, out["expenses"])
+        e["items"] = json.loads(e["items"]) if e.get("items") else None
+        e["has_receipt"] = bool(e.pop("receipt", None))
+    settlements = db.rows(conn.execute("SELECT * FROM settlements WHERE trip_id = ? ORDER BY date DESC, id DESC", (tid,)))
+    out["money"] = _money(conn, t, out["expenses"], settlements)
+    out["payments"] = [x for x in settlements if not x["expense_id"]]
     return jsonify(out)
 
 
@@ -800,7 +806,32 @@ def settle(balances):
     return out
 
 
-def _money(conn, t, expenses):
+def _parts(e, members):
+    """Who paid what and who owes what for one cost, in the cost's own currency: ({uid: paid}, {uid: share})."""
+    paid = {int(k): v for k, v in json.loads(e["payers"]).items()} if e.get("payers") else {e["paid_by"]: e["amount"]}
+    if e.get("shares"):
+        share = {int(k): v for k, v in json.loads(e["shares"]).items()}
+    else:
+        people = [u for u in (e["split"] if isinstance(e["split"], list) else json.loads(e["split"])) if u in members] or list(members)
+        share = {u: e["amount"] / len(people) for u in people}
+    return paid, share
+
+
+def _debts(paid, share):
+    """Who owes who for one cost: anyone whose share is more than they paid owes those who paid more than their share."""
+    people = set(paid) | set(share)
+    net = {u: paid.get(u, 0) - share.get(u, 0) for u in people}
+    creditors = {u: v for u, v in net.items() if v > 0.005}
+    total = sum(creditors.values())
+    out = []
+    for u, v in net.items():
+        if v < -0.005 and total:
+            for c, cv in creditors.items():
+                out.append({"from": u, "to": c, "amount": round(-v * cv / total, 2)})
+    return out
+
+
+def _money(conn, t, expenses, settlements):
     rates = fx_rates(t["home_currency"])
     members = [m["id"] for m in _members(conn, t["id"])]
     paid = {u: 0.0 for u in members}
@@ -808,19 +839,41 @@ def _money(conn, t, expenses):
     total, missing = 0.0, 0
     by_cat = {}
     for e in expenses:
+        p, sh = _parts(e, members)
+        e["payers_map"] = {str(k): round(v, 2) for k, v in p.items()}
+        e["shares_map"] = {str(k): round(v, 2) for k, v in sh.items()}
+        done = [x for x in settlements if x["expense_id"] == e["id"]]
+        e["debts"] = []
+        for d in _debts(p, sh):
+            back = sum(x["amount"] for x in done if x["from_user"] == d["from"] and x["to_user"] == d["to"])
+            d["paid_back"] = back >= d["amount"] - 0.01
+            d["left"] = round(max(0.0, d["amount"] - back), 2)
+            e["debts"].append(d)
         v = to_home(e["amount"], e["currency"], t, rates)
         if v is None:
             missing += 1
             continue
+        rate = v / e["amount"]
         e["home_amount"] = round(v, 2)
         total += v
         by_cat[e["category"]] = by_cat.get(e["category"], 0) + v
-        if e["paid_by"] in paid:
-            paid[e["paid_by"]] += v
-        people = [u for u in e["split"] if u in share] or members
-        for u in people:
-            share[u] += v / len(people)
-    balances = {u: round(paid[u] - share[u], 2) for u in members}
+        for u, a in p.items():
+            if u in paid:
+                paid[u] += a * rate
+        for u, a in sh.items():
+            if u in share:
+                share[u] += a * rate
+    balances = {u: paid[u] - share[u] for u in members}
+    for x in settlements:  # paying someone back moves both balances towards zero
+        v = to_home(x["amount"], x["currency"], t, rates)
+        if v is None:
+            continue
+        x["home_amount"] = round(v, 2)
+        if x["from_user"] in balances:
+            balances[x["from_user"]] += v
+        if x["to_user"] in balances:
+            balances[x["to_user"]] -= v
+    balances = {u: round(b, 2) for u, b in balances.items()}
     rate = t["fx_manual"] or (rates["rates"].get(t["local_currency"]) if rates else None)
     return {"total": round(total, 2), "my_share": round(share.get(me(), 0), 2), "paid": {u: round(v, 2) for u, v in paid.items()},
             "share": {u: round(v, 2) for u, v in share.items()}, "balances": balances, "settle": settle(balances),
@@ -829,35 +882,92 @@ def _money(conn, t, expenses):
             "unconverted": missing}
 
 
-def _expense_fields(conn, tid, data, partial=False):
+def _amount_map(raw, members, total, what):
+    """Validate {uid: amount} that must add up to the cost."""
+    if not isinstance(raw, dict):
+        raise ValueError(f"{what}: amounts per person, please.")
     out = {}
-    if "title" in data or not partial:
+    for k, v in raw.items():
+        try:
+            uid = int(k)
+        except (TypeError, ValueError):
+            raise ValueError(f"{what}: unknown person.")
+        if uid not in members:
+            raise ValueError(f"{what}: that person isn't on this trip.")
+        a = a_num(v, 0, 1e8) or 0.0
+        if a:
+            out[uid] = round(a, 2)
+    if not out:
+        raise ValueError(f"{what}: put an amount against at least one person.")
+    if abs(sum(out.values()) - total) > 0.011:
+        raise ValueError(f"{what} add up to {sum(out.values()):.2f}, but the cost is {total:.2f}.")
+    return out
+
+
+def _expense_fields(conn, tid, data, current=None):
+    """Fields for a new cost, or changes to `current`. Paid by one person or several; split equally or by amounts."""
+    members = {m["id"] for m in _members(conn, tid)}
+    cur = dict(current) if current else {}
+    out = {}
+    if "title" in data or not current:
         out["title"] = text(data, "title", 100, required=True)
-    if "amount" in data or not partial:
+    if "amount" in data or not current:
         v = a_num(data.get("amount"), 0.01, 1e8)
         if v is None:
             raise ValueError("amount is required")
         out["amount"] = v
-    if "currency" in data or not partial:
+    if "currency" in data or not current:
         c = (data.get("currency") or "").upper()
         if c not in CURRENCIES:
             raise ValueError("Pick a currency.")
         out["currency"] = c
-    members = {m["id"] for m in _members(conn, tid)}
-    if "paid_by" in data or not partial:
+    amount = out.get("amount", cur.get("amount"))
+    if data.get("payers"):  # several people paid
+        payers = _amount_map(data["payers"], members, amount, "What each person paid")
+        out["payers"] = json.dumps({str(k): v for k, v in payers.items()})
+        out["paid_by"] = max(payers, key=payers.get)
+    elif "paid_by" in data or not current:
         if data.get("paid_by") not in members:
             raise ValueError("Who paid?")
-        out["paid_by"] = data["paid_by"]
-    if "split" in data or not partial:
+        out["paid_by"], out["payers"] = data["paid_by"], None
+    elif "amount" in data and cur.get("payers"):
+        raise ValueError("The amount changed, so say again what each person paid.")
+    if data.get("shares"):  # split by amounts
+        shares = _amount_map(data["shares"], members, amount, "What each person owes")
+        out["shares"] = json.dumps({str(k): v for k, v in shares.items()})
+        out["split"] = json.dumps(sorted(shares))
+    elif "split" in data or not current:
         split = [u for u in (data.get("split") or []) if u in members]
         if not split:
             raise ValueError("Split it between at least one person.")
-        out["split"] = json.dumps(sorted(set(split)))
+        out["split"], out["shares"] = json.dumps(sorted(set(split))), None
+    elif "amount" in data and cur.get("shares"):
+        raise ValueError("The amount changed, so say again what each person owes.")
+    if "items" in data:
+        out["items"] = _items(data.get("items"), members)
+    elif data.get("shares") is None and ("split" in data or "shares" in data):
+        out["items"] = None
     if "date" in data:
         out["date"] = a_date(data.get("date"))
     if "category" in data:
         out["category"] = data["category"] if data["category"] in EXPENSE_CATS else "other"
     return out
+
+
+def _items(raw, members):
+    """The receipt's lines and who had each one, kept so the split can be changed later. The split itself is in shares."""
+    if not raw:
+        return None
+    if not isinstance(raw, list) or len(raw) > 200:
+        raise ValueError("Too many items.")
+    out = []
+    for it in raw:
+        if not isinstance(it, dict):
+            raise ValueError("Bad item.")
+        price = a_num(it.get("price"), 0, 1e7)
+        people = [u for u in (it.get("people") or []) if u in members]
+        out.append({"name": (str(it.get("name") or "").strip()[:80]) or "Item", "price": round(price or 0, 2), "people": people})
+    return json.dumps(out, ensure_ascii=False)
 
 
 @app.post("/api/trips/<int:tid>/expenses")
@@ -875,18 +985,204 @@ def add_expense(tid):
 def edit_expense(eid):
     row = _own("expenses", eid)
     conn = db.get_db()
-    f = _expense_fields(conn, row["trip_id"], body(), partial=True)
+    f = _expense_fields(conn, row["trip_id"], body(), current=row)
     if f:
         conn.execute(f"UPDATE expenses SET {', '.join(f'{k} = ?' for k in f)} WHERE id = ?", (*f.values(), eid))
+        # The split may have changed, so earlier "paid back" ticks for this cost no longer fit it.
+        if any(k in f for k in ("amount", "payers", "shares", "split", "paid_by", "currency")):
+            conn.execute("DELETE FROM settlements WHERE expense_id = ?", (eid,))
         conn.commit()
     return jsonify({"ok": True})
 
 
 @app.delete("/api/expenses/<int:eid>")
 def delete_expense(eid):
-    _own("expenses", eid)
+    row = _own("expenses", eid)
+    _remove_receipt(row)
     conn = db.get_db()
     conn.execute("DELETE FROM expenses WHERE id = ?", (eid,))
+    conn.commit()
+    return "", 204
+
+
+# ---------- Receipts ----------
+
+def _remove_receipt(row):
+    if row["receipt"]:
+        try:
+            os.remove(os.path.join(db.RECEIPT_DIR, row["receipt"]))
+        except OSError:
+            pass
+
+
+def _photo(data, max_side=2000):
+    """Open a photo, turned the right way up, shrunk, with its location and other details dropped."""
+    from PIL import Image, ImageOps
+    img = Image.open(io.BytesIO(data))
+    img = ImageOps.exif_transpose(img).convert("RGB")
+    img.thumbnail((max_side, max_side))
+    return img
+
+
+@app.post("/api/expenses/<int:eid>/receipt")
+def add_receipt(eid):
+    row = _own("expenses", eid)
+    f = request.files.get("photo")
+    if not f:
+        return bad("No photo sent.")
+    try:
+        img = _photo(f.read())
+    except Exception:
+        return bad("Couldn't read that photo. Try a JPEG or PNG.")
+    name = f"{secrets.token_hex(16)}.jpg"
+    img.save(os.path.join(db.RECEIPT_DIR, name), "JPEG", quality=82)
+    _remove_receipt(row)
+    conn = db.get_db()
+    conn.execute("UPDATE expenses SET receipt = ? WHERE id = ?", (name, eid))
+    conn.commit()
+    return jsonify({"ok": True}), 201
+
+
+@app.get("/api/expenses/<int:eid>/receipt")
+def get_receipt(eid):
+    row = _own("expenses", eid)
+    if not row["receipt"]:
+        return bad("No receipt.", 404)
+    resp = send_from_directory(db.RECEIPT_DIR, row["receipt"], mimetype="image/jpeg")
+    resp.headers["Cache-Control"] = "private, max-age=86400"
+    return resp
+
+
+@app.delete("/api/expenses/<int:eid>/receipt")
+def delete_receipt(eid):
+    row = _own("expenses", eid)
+    _remove_receipt(row)
+    conn = db.get_db()
+    conn.execute("UPDATE expenses SET receipt = NULL WHERE id = ?", (eid,))
+    conn.commit()
+    return "", 204
+
+
+TOTAL_WORDS = ("total", "合计", "总计", "應付", "应付", "实付", "實付", "amount due", "balance due", "to pay", "合計")
+SKIP_WORDS = TOTAL_WORDS + ("subtotal", "sub total", "小计", "小計", "tax", "vat", "税", "service", "服务费", "tip", "change", "找零",
+                            "cash", "现金", "card", "visa", "mastercard", "alipay", "支付宝", "wechat", "微信", "paid", "tel", "phone",
+                            "date", "time", "table", "桌", "receipt", "invoice", "发票", "no.", "order", "单号")
+
+
+def read_receipt(img):
+    """Pull "item ... price" lines and the total from a receipt photo with Tesseract. Best effort: people check it."""
+    import re
+    import pytesseract
+    langs = [l for l in ("eng", "chi_sim", "jpn") if l in set(pytesseract.get_languages(config=""))] or ["eng"]
+    text = pytesseract.image_to_string(img.convert("L"), lang="+".join(langs), config="--psm 6")
+    price_re = re.compile(r"^(?P<name>.*?\S)\s*[:：]?\s*(?:[x×]\s*\d+\s+)?[¥￥$£€]?\s*(?P<price>\d{1,6}(?:[.,]\d{1,2})?)\s*(?:元|rmb|cny)?$", re.I)
+    items, total = [], None
+    for line in text.splitlines():
+        line = line.strip().replace("，", ",")
+        if len(line) < 3:
+            continue
+        m = price_re.match(line)
+        if not m:
+            continue
+        name, price = m.group("name").strip(" .:-*"), float(m.group("price").replace(",", "."))
+        low = name.lower()
+        if any(w in low for w in TOTAL_WORDS) and not any(w in low for w in ("subtotal", "sub total", "小计", "小計")):
+            total = price
+            continue
+        if any(w in low for w in SKIP_WORDS) or not re.search(r"[A-Za-z\u4e00-\u9fff\u3040-\u30ff]", name):
+            continue
+        name = re.sub(r"(?<=[\u4e00-\u9fff\u3040-\u30ff]) (?=[\u4e00-\u9fff\u3040-\u30ff])", "", name)  # OCR spaces out CJK
+        items.append({"name": name[:80], "price": price})
+    return {"items": items[:60], "total": total, "languages": langs}
+
+
+@app.post("/api/receipts/read")
+def receipt_read():
+    f = request.files.get("photo")
+    if not f:
+        return bad("No photo sent.")
+    try:
+        img = _photo(f.read(), 2400)
+    except Exception:
+        return bad("Couldn't read that photo. Try a JPEG or PNG.")
+    try:
+        return jsonify(read_receipt(img))
+    except Exception:
+        return bad("Reading receipts isn't set up on the server yet. Type the items in instead.", 501)
+
+
+# ---------- Paying each other back ----------
+
+@app.post("/api/expenses/<int:eid>/paid-back")
+def paid_back(eid):
+    """Tick that someone has paid back their part of one cost (anyone on the trip can tick it)."""
+    row = _own("expenses", eid)
+    conn = db.get_db()
+    members = {m["id"] for m in _members(conn, row["trip_id"])}
+    who = body().get("from")
+    if who not in members:
+        return bad("Who paid it back?")
+    e = dict(row)
+    e["split"] = json.loads(e["split"])
+    p, sh = _parts(e, members)
+    done = db.rows(conn.execute("SELECT * FROM settlements WHERE expense_id = ?", (eid,)))
+    now = now_local()
+    for d in _debts(p, sh):
+        if d["from"] != who:
+            continue
+        left = d["amount"] - sum(x["amount"] for x in done if x["from_user"] == who and x["to_user"] == d["to"])
+        if left > 0.005:
+            conn.execute("INSERT INTO settlements (trip_id, from_user, to_user, amount, currency, expense_id, date, created_by, created_at) "
+                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                         (row["trip_id"], who, d["to"], round(left, 2), row["currency"], eid, now.date().isoformat(), me(),
+                          now.isoformat(timespec="minutes")))
+    conn.commit()
+    return jsonify({"ok": True})
+
+
+@app.delete("/api/expenses/<int:eid>/paid-back")
+def not_paid_back(eid):
+    _own("expenses", eid)
+    try:
+        who = int(request.args.get("from", ""))
+    except ValueError:
+        return bad("Who?")
+    conn = db.get_db()
+    conn.execute("DELETE FROM settlements WHERE expense_id = ? AND from_user = ?", (eid, who))
+    conn.commit()
+    return "", 204
+
+
+@app.post("/api/trips/<int:tid>/settlements")
+def add_settlement(tid):
+    """Record money paid back to square up (not for one particular cost)."""
+    need_trip(tid)
+    data = body()
+    conn = db.get_db()
+    members = {m["id"] for m in _members(conn, tid)}
+    frm, to = data.get("from"), data.get("to")
+    if frm not in members or to not in members or frm == to:
+        return bad("Pick who paid and who they paid.")
+    amount = a_num(data.get("amount"), 0.01, 1e8)
+    if amount is None:
+        return bad("How much?")
+    cur = (data.get("currency") or "").upper()
+    if cur not in CURRENCIES:
+        return bad("Pick a currency.")
+    now = now_local()
+    sid = conn.execute("INSERT INTO settlements (trip_id, from_user, to_user, amount, currency, note, date, created_by, created_at) "
+                       "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                       (tid, frm, to, amount, cur, text(data, "note", 200), a_date(data.get("date")) or now.date().isoformat(),
+                        me(), now.isoformat(timespec="minutes"))).lastrowid
+    conn.commit()
+    return jsonify({"id": sid}), 201
+
+
+@app.delete("/api/settlements/<int:sid>")
+def delete_settlement(sid):
+    _own("settlements", sid)
+    conn = db.get_db()
+    conn.execute("DELETE FROM settlements WHERE id = ?", (sid,))
     conn.commit()
     return "", 204
 

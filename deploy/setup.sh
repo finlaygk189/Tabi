@@ -49,6 +49,12 @@ if [ -f "$YOTEI_DIR/.env" ]; then
   echo "Linked to Yotei (savings goal)."
 fi
 
+# Reads receipt photos (English, Chinese and Japanese).
+if ! command -v tesseract >/dev/null || ! tesseract --list-langs 2>/dev/null | grep -q chi_sim; then
+  echo "Installing the receipt reader (Tesseract)..."
+  sudo apt-get install -y -qq tesseract-ocr tesseract-ocr-chi-sim tesseract-ocr-jpn >/dev/null || echo "Couldn't install Tesseract; receipts can still be typed in."
+fi
+
 echo "Installing Python packages..."
 cd "$APP_DIR/backend"
 python3 -m venv .venv

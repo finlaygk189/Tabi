@@ -6,6 +6,7 @@ from flask import g
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.getenv("TABI_DB") or os.path.join(HERE, "tabi.db")
+RECEIPT_DIR = os.getenv("TABI_RECEIPTS") or os.path.join(HERE, "receipts")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -107,6 +108,21 @@ CREATE TABLE IF NOT EXISTS expenses (
     created_at TEXT NOT NULL
 );
 
+-- Money paid back between travellers ("Jack paid me back"), either for one cost or to square up.
+CREATE TABLE IF NOT EXISTS settlements (
+    id INTEGER PRIMARY KEY,
+    trip_id INTEGER NOT NULL REFERENCES trips(id) ON DELETE CASCADE,
+    from_user INTEGER NOT NULL REFERENCES users(id),
+    to_user INTEGER NOT NULL REFERENCES users(id),
+    amount REAL NOT NULL,
+    currency TEXT NOT NULL,
+    expense_id INTEGER REFERENCES expenses(id) ON DELETE CASCADE,
+    note TEXT,
+    date TEXT,
+    created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS todos (
     id INTEGER PRIMARY KEY,
     trip_id INTEGER NOT NULL REFERENCES trips(id) ON DELETE CASCADE,
@@ -122,6 +138,14 @@ CREATE TABLE IF NOT EXISTS settings (
     value TEXT
 );
 """
+
+
+MIGRATIONS = [
+    ("expenses", "payers", "TEXT"),   # JSON {user id: amount} when more than one person paid
+    ("expenses", "shares", "TEXT"),   # JSON {user id: amount} when it isn't split equally
+    ("expenses", "items", "TEXT"),    # JSON [{name, price, people: [user ids]}] when split by what each person had
+    ("expenses", "receipt", "TEXT"),  # photo of the receipt (file name in receipts/)
+]
 
 
 def connect(path=None):
@@ -145,8 +169,12 @@ def close_db(_exc=None):
 
 
 def init_db():
+    os.makedirs(RECEIPT_DIR, exist_ok=True)
     conn = connect()
     conn.executescript(SCHEMA)
+    for table, col, kind in MIGRATIONS:
+        if col not in {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {kind}")
     if not conn.execute("SELECT 1 FROM users LIMIT 1").fetchone():
         conn.execute("INSERT INTO users (id, username, display_name, is_admin, created_at) "
                      "VALUES (1, 'me', 'Me', 1, datetime('now'))")
