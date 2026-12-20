@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#F6F5F2" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#131417" media="(prefers-color-scheme: dark)">
+<script>try { var t = localStorage.getItem('tabi:theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}</script>
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Tabi">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<link rel="icon" href="/icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/styles.css">
+<title>Log in · Tabi</title>
+</head>
+<body>
+<main class="wrap" style="max-width: 420px; padding-top: calc(60px + env(safe-area-inset-top))">
+  <div class="brand">旅 Tabi</div>
+  <h1 style="margin-bottom: 20px">Log in</h1>
+  <form id="form" class="form">
+    <div class="field">
+      <label for="username">Username <span style="font-weight:400">(leave empty if it's your server)</span></label>
+      <input id="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false">
+    </div>
+    <div class="field">
+      <label for="password">Password</label>
+      <input id="password" type="password" autocomplete="current-password" required autofocus>
+    </div>
+    <p class="status error" id="error" role="alert"></p>
+    <button class="primary" type="submit">Log in</button>
+  </form>
+</main>
+<script>
+  document.getElementById("form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const error = document.getElementById("error");
+    error.textContent = "";
+    const res = await fetch("/api/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: document.getElementById("username").value, password: document.getElementById("password").value }),
+    });
+    if (res.ok) location.href = "/" + location.search;
+    else error.textContent = "That name and password didn't match.";
+  });
+</script>
+</body>
+</html>

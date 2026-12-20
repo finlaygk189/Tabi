@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#F6F5F2" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#131417" media="(prefers-color-scheme: dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Tabi">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<link rel="icon" href="/icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/styles.css">
+<title>Join · Tabi</title>
+</head>
+<body>
+<main class="wrap" style="max-width: 420px; padding-top: calc(50px + env(safe-area-inset-top))">
+  <div class="brand">旅 Tabi</div>
+  <h1 id="head">You're invited</h1>
+  <p class="hint" style="margin:6px 0 20px">Tabi is where the trip gets planned: the day-by-day plan, places to see, bookings, and who paid for what. Make a login and you can add and change everything.</p>
+  <form id="form" class="form">
+    <div class="field"><label for="display">Your name</label><input id="display" type="text" maxlength="30" required autocomplete="nickname"></div>
+    <div class="field"><label for="username">Username (to log in)</label><input id="username" type="text" maxlength="24" required autocapitalize="none" spellcheck="false" autocomplete="username"></div>
+    <div class="field"><label for="password">Password (8+ characters)</label><input id="password" type="password" minlength="8" required autocomplete="new-password"></div>
+    <p class="hint" id="error" role="alert" style="color:var(--danger)"></p>
+    <button class="primary" type="submit">Join</button>
+  </form>
+  <p class="hint" id="dead" hidden>This invite link has expired or been used. Ask for a new one.</p>
+</main>
+<script>
+  const code = new URLSearchParams(location.search).get("code") || "";
+  fetch(`/api/invite-check?code=${encodeURIComponent(code)}`).then((r) => r.json()).then((d) => {
+    if (!d.ok) { document.getElementById("form").hidden = true; document.getElementById("dead").hidden = false; }
+    else if (d.trip) document.getElementById("head").textContent = `You're invited to plan ${d.trip}`;
+  });
+  const display = document.getElementById("display"), username = document.getElementById("username");
+  display.addEventListener("input", () => {
+    if (!username.dataset.touched) username.value = display.value.toLowerCase().replace(/[^a-z0-9_.-]/g, "");
+  });
+  username.addEventListener("input", () => { username.dataset.touched = "1"; });
+  document.getElementById("form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const res = await fetch("/api/join", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code, display_name: display.value, username: username.value, password: document.getElementById("password").value }) });
+    if (res.ok) location.href = "/";
+    else document.getElementById("error").textContent = ((await res.json().catch(() => null)) || {}).error || "Something went wrong.";
+  });
+</script>
+</body>
+</html>
