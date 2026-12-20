@@ -7,6 +7,7 @@ from flask import g
 HERE = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.getenv("TABI_DB") or os.path.join(HERE, "tabi.db")
 RECEIPT_DIR = os.getenv("TABI_RECEIPTS") or os.path.join(HERE, "receipts")
+PHOTO_DIR = os.getenv("TABI_PHOTOS") or os.path.join(HERE, "photos")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -133,6 +134,48 @@ CREATE TABLE IF NOT EXISTS todos (
     position INTEGER NOT NULL DEFAULT 0
 );
 
+-- Cards to show people: a phrase or a place's name and address in the local language.
+CREATE TABLE IF NOT EXISTS phrases (
+    id INTEGER PRIMARY KEY,
+    trip_id INTEGER NOT NULL REFERENCES trips(id) ON DELETE CASCADE,
+    english TEXT NOT NULL,
+    local TEXT NOT NULL,
+    note TEXT,
+    position INTEGER NOT NULL DEFAULT 0
+);
+
+-- The travel diary: a few lines and photos per person per day.
+CREATE TABLE IF NOT EXISTS diary (
+    id INTEGER PRIMARY KEY,
+    trip_id INTEGER NOT NULL REFERENCES trips(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    date TEXT NOT NULL,
+    text TEXT,
+    updated_at TEXT NOT NULL,
+    UNIQUE (trip_id, user_id, date)
+);
+
+CREATE TABLE IF NOT EXISTS diary_photos (
+    id INTEGER PRIMARY KEY,
+    diary_id INTEGER NOT NULL REFERENCES diary(id) ON DELETE CASCADE,
+    filename TEXT NOT NULL,
+    caption TEXT,
+    created_at TEXT NOT NULL
+);
+
+-- Per-person settings (e.g. their ntfy topic) and which reminders have been sent.
+CREATE TABLE IF NOT EXISTS user_settings (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    key TEXT NOT NULL,
+    value TEXT,
+    PRIMARY KEY (user_id, key)
+);
+
+CREATE TABLE IF NOT EXISTS notified (
+    key TEXT PRIMARY KEY,
+    at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
     value TEXT
@@ -145,6 +188,12 @@ MIGRATIONS = [
     ("expenses", "shares", "TEXT"),   # JSON {user id: amount} when it isn't split equally
     ("expenses", "items", "TEXT"),    # JSON [{name, price, people: [user ids]}] when split by what each person had
     ("expenses", "receipt", "TEXT"),  # photo of the receipt (file name in receipts/)
+    ("trips", "daily_budget", "REAL"),    # each person's spending budget per day, in the local currency
+    ("trips", "cal_token", "TEXT"),       # private key in the trip's calendar link
+    ("places", "local_name", "TEXT"),     # the name in the local language, for showing people
+    ("places", "local_address", "TEXT"),
+    ("days", "lat", "REAL"),              # where the day's city is, for its weather
+    ("days", "lon", "REAL"),
 ]
 
 
@@ -170,6 +219,7 @@ def close_db(_exc=None):
 
 def init_db():
     os.makedirs(RECEIPT_DIR, exist_ok=True)
+    os.makedirs(PHOTO_DIR, exist_ok=True)
     conn = connect()
     conn.executescript(SCHEMA)
     for table, col, kind in MIGRATIONS:

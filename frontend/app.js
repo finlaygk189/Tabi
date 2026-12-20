@@ -755,6 +755,7 @@ async function openSettings() {
   const dn = input('text', state.me.display_name, { maxlength: 30 });
   const un = input('text', state.me.username, { maxlength: 24, autocapitalize: 'none' });
   const pw = input('password', '', { autocomplete: 'new-password', placeholder: 'Leave empty to keep it' });
+  const sk = input('url', state.me.sekai_own || '', { maxlength: 200, autocapitalize: 'none', placeholder: state.me.sekai_url && !state.me.sekai_own ? `Found it: ${state.me.sekai_url}` : 'https://…' });
   const theme = select([['auto', 'Same as my phone'], ['light', 'Light'], ['dark', 'Dark']], (() => { try { return localStorage.getItem('tabi:theme') || 'auto'; } catch { return 'auto'; } })());
   theme.addEventListener('change', () => {
     try { if (theme.value === 'auto') localStorage.removeItem('tabi:theme'); else localStorage.setItem('tabi:theme', theme.value); } catch { /* */ }
@@ -798,9 +799,11 @@ async function openSettings() {
     h('div', { class: 'section-title' }, 'You'),
     h('div', { class: 'grid2' }, field('Your name', dn), field('Username', un)),
     st.is_admin ? h('p', { class: 'hint' }, 'You log in with your Yotei password; leave the username box empty.') : field('New password', pw),
+    field('Your Sekai', sk),
+    h('p', { class: 'hint' }, 'The Sekai button at the top goes here. Leave it empty and Tabi finds your own Sekai on this server.'),
     h('button', { class: 'primary', onclick: async () => {
-      const r = await run(() => api('/api/me', { method: 'PUT', body: { display_name: dn.value, username: un.value, ...(pw.value ? { password: pw.value } : {}) } }), 'Saved.');
-      if (r) { state.me = r; pw.value = ''; }
+      const r = await run(() => api('/api/me', { method: 'PUT', body: { display_name: dn.value, username: un.value, sekai_url: sk.value, ...(pw.value ? { password: pw.value } : {}) } }), 'Saved.');
+      if (r) { state.me = r; pw.value = ''; drawSwitch(); }
     } }, 'Save'),
     h('div', { class: 'section-title' }, 'Appearance'), field('Theme', theme),
     st.is_admin ? updateSection(st) : null,
@@ -812,6 +815,13 @@ async function openSettings() {
     h('p', { class: 'hint' }, `Version ${st.version || 'unknown'}. Maps © OpenStreetMap contributors. Exchange rates: European Central Bank via Frankfurter.`));
 }
 document.getElementById('settings-btn').addEventListener('click', openSettings);
+
+// Top right: a button over to your own Sekai (yours, or a mate's own copy), and the hub for the owner.
+function drawSwitch() {
+  const me = state.me || {}, sekai = document.getElementById('sekai-link'), hub = document.getElementById('hub-link');
+  sekai.hidden = !me.sekai_url; if (me.sekai_url) sekai.href = me.sekai_url;
+  hub.hidden = !me.is_admin; hub.href = (state.settings && state.settings.hub_url) || `http://${location.hostname}:8000`;
+}
 
 function updateSection(st) {
   const log = h('pre', { class: 'update-log', hidden: true });
@@ -874,7 +884,7 @@ async function boot() {
   try {
     [state.me, state.settings] = await Promise.all([api('/api/me'), api('/api/settings')]);
   } catch (e) { toast(e.message); }
-  document.getElementById('hub-link').href = state.settings.hub_url || `http://${location.hostname}:8000`;
+  drawSwitch();
   let spot = {};
   try { spot = JSON.parse(localStorage.getItem('tabi:spot') || '{}'); } catch { /* */ }
   if (spot.trip) { state.tab = spot.tab || 'plan'; await openTrip(spot.trip, state.tab); } else render();

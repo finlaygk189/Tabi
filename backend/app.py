@@ -134,6 +134,8 @@ def a_num(v, lo=-1e9, hi=1e9):
 # ---------- Logging in (same as Kintore) ----------
 
 PUBLIC_API = {"/api/login", "/api/health", "/api/join", "/api/invite-check"}
+# The trip calendar link has its own private key in the address, so phones' calendar apps can read it.
+PUBLIC_PREFIXES = ("/cal/",)
 
 
 def _owner_password():
@@ -152,6 +154,8 @@ def require_login():
             return None
         session.clear()
     path = request.path
+    if path.startswith(PUBLIC_PREFIXES):
+        return None
     if path.startswith("/api/") and path not in PUBLIC_API:
         return jsonify({"error": "Please log in"}), 401
     if path in ("/", "/index.html"):
@@ -214,9 +218,38 @@ def _user(conn, uid):
     return dict(r) if r else None
 
 
+SEKAI_FRIENDS = os.environ.get("SEKAI_FRIENDS", "/opt/sekai/friends")
+
+
+def sekai_link(conn, u):
+    """Where this person's own Sekai lives, for the switch button. Their own link from Settings wins;
+    otherwise the owner gets the main Sekai and a friend gets the copy made with `sekai-friend add <name>`
+    under their username or first name."""
+    own = user_setting(u["id"], "sekai_url")
+    if own:
+        return own
+    host = request.host.rsplit(":", 1)[0] if not request.host.startswith("[") else request.host.split("]")[0] + "]"
+    if u["id"] == 1:
+        return f"http://{host}/"
+    first = (u.get("display_name") or "").split(" ")[0].lower()
+    for name in dict.fromkeys(n for n in (u["username"], first) if n):
+        try:
+            with open(os.path.join(SEKAI_FRIENDS, f"{name}.env")) as f:
+                env = dict(line.strip().split("=", 1) for line in f if "=" in line)
+        except (OSError, ValueError):
+            continue
+        if env.get("APP_ORIGIN", "").startswith("https://"):
+            return env["APP_ORIGIN"] + "/"
+    return ""
+
+
 @app.get("/api/me")
 def get_me():
-    return jsonify(_user(db.get_db(), me()))
+    conn = db.get_db()
+    u = _user(conn, me())
+    u["sekai_own"] = user_setting(me(), "sekai_url")
+    u["sekai_url"] = sekai_link(conn, u)
+    return jsonify(u)
 
 
 USERNAME_OK = set("abcdefghijklmnopqrstuvwxyz0123456789_.-")
@@ -248,6 +281,12 @@ def edit_me():
             conn.execute("UPDATE users SET username = ? WHERE id = ?", (_check_username(conn, data["username"], me()), me()))
         if "display_name" in data:
             conn.execute("UPDATE users SET display_name = ? WHERE id = ?", (_check_display(data["display_name"]), me()))
+        if "sekai_url" in data:
+            link = (data["sekai_url"] or "").strip()
+            if link and (len(link) > 200 or not link.startswith(("http://", "https://"))):
+                raise ValueError("Your Sekai link starts with http:// or https://.")
+            conn.execute("INSERT INTO user_settings (user_id, key, value) VALUES (?, ?, ?) ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value",
+                         (me(), "sekai_url", link))
         if data.get("password"):
             if me() == 1:
                 raise ValueError("Your password is the one in the server's .env file (shared with Yotei).")
@@ -334,6 +373,7 @@ def _members(conn, trip_id):
 
 def _trip_out(conn, t):
     t = dict(t)
+    t.pop("cal_token", None)
     t["members"] = _members(conn, t["id"])
     t["symbol"] = SYMBOLS.get(t["local_currency"], t["local_currency"])
     t["home_symbol"] = SYMBOLS.get(t["home_currency"], t["home_currency"])
@@ -381,6 +421,8 @@ def _trip_fields(data, partial=False):
         out["emoji"] = (data.get("emoji") or "").strip()[:8] or None
     if "link_savings" in data:
         out["link_savings"] = 1 if data.get("link_savings") and me() == 1 else 0
+    if "daily_budget" in data:
+        out["daily_budget"] = a_num(data.get("daily_budget"), 0, 1e7)
     return out
 
 
@@ -394,6 +436,7 @@ def add_trip():
     tid = conn.execute(f"INSERT INTO trips ({', '.join(f)}) VALUES ({', '.join('?' * len(f))})", tuple(f.values())).lastrowid
     conn.execute("INSERT INTO members (trip_id, user_id) VALUES (?, ?)", (tid, me()))
     conn.commit()
+    tell_yotei(conn.execute("SELECT * FROM trips WHERE id = ?", (tid,)).fetchone())
     return jsonify(_trip_out(conn, member_of(tid))), 201
 
 
@@ -409,6 +452,8 @@ def edit_trip(tid):
             conn.rollback()
             return bad("The trip ends before it starts.")
         conn.commit()
+        if {"name", "start_date", "end_date"} & set(f):
+            tell_yotei(t)
     return jsonify(_trip_out(conn, member_of(tid)))
 
 
@@ -420,6 +465,7 @@ def delete_trip(tid):
     conn = db.get_db()
     conn.execute("DELETE FROM trips WHERE id = ?", (tid,))
     conn.commit()
+    tell_yotei({"id": tid, "name": t["name"], "start_date": None, "end_date": None}, force=True)
     return "", 204
 
 
@@ -510,6 +556,7 @@ def get_trip(tid):
     settlements = db.rows(conn.execute("SELECT * FROM settlements WHERE trip_id = ? ORDER BY date DESC, id DESC", (tid,)))
     out["money"] = _money(conn, t, out["expenses"], settlements)
     out["payments"] = [x for x in settlements if not x["expense_id"]]
+    out["phrases"] = db.rows(conn.execute("SELECT * FROM phrases WHERE trip_id = ? ORDER BY position, id", (tid,)))
     return jsonify(out)
 
 
@@ -549,7 +596,7 @@ def _place_fields(data, partial=False):
     out = {}
     if "name" in data or not partial:
         out["name"] = text(data, "name", 80, required=True)
-    for k, n in (("city", 60), ("notes", 1000)):
+    for k, n in (("city", 60), ("notes", 1000), ("local_name", 120), ("local_address", 300)):
         if k in data:
             out[k] = text(data, k, n)
     if "link" in data:
@@ -875,7 +922,8 @@ def _money(conn, t, expenses, settlements):
             balances[x["to_user"]] -= v
     balances = {u: round(b, 2) for u, b in balances.items()}
     rate = t["fx_manual"] or (rates["rates"].get(t["local_currency"]) if rates else None)
-    return {"total": round(total, 2), "my_share": round(share.get(me(), 0), 2), "paid": {u: round(v, 2) for u, v in paid.items()},
+    budget = _budget(t, expenses, members, rates)
+    return {"budget": budget, "total": round(total, 2), "my_share": round(share.get(me(), 0), 2), "paid": {u: round(v, 2) for u, v in paid.items()},
             "share": {u: round(v, 2) for u, v in share.items()}, "balances": balances, "settle": settle(balances),
             "by_category": {k: round(v, 2) for k, v in sorted(by_cat.items(), key=lambda x: -x[1])},
             "rate": rate, "rate_date": "set by hand" if t["fx_manual"] else (rates or {}).get("date"),
@@ -978,6 +1026,7 @@ def add_expense(tid):
     f.update(trip_id=tid, created_at=now_local().isoformat(timespec="minutes"))
     eid = conn.execute(f"INSERT INTO expenses ({', '.join(f)}) VALUES ({', '.join('?' * len(f))})", tuple(f.values())).lastrowid
     conn.commit()
+    cost_added(conn, tid, eid)
     return jsonify({"id": eid}), 201
 
 
@@ -1136,6 +1185,8 @@ def paid_back(eid):
                          "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                          (row["trip_id"], who, d["to"], round(left, 2), row["currency"], eid, now.date().isoformat(), me(),
                           now.isoformat(timespec="minutes")))
+            if d["to"] != me():
+                notify_user(conn, d["to"], f"{_name(conn, who)} paid you back", f"{money_text(left, row['currency'])} for {row['title']}.", "white_check_mark")
     conn.commit()
     return jsonify({"ok": True})
 
@@ -1211,6 +1262,511 @@ def savings():
         return jsonify(r.json())
     except requests.RequestException:
         return bad("Yotei didn't answer.", 502)
+
+
+
+# ---------- Spending budget ----------
+
+def _budget(t, expenses, members, rates):
+    """My spending against my daily budget (in the trip's local currency): today, and the trip so far."""
+    if not t["daily_budget"]:
+        return None
+    local = t["local_currency"]
+    today = now_local().date().isoformat()
+    by_day = {}
+    for e in expenses:
+        _, sh = _parts(e, members)
+        mine = sh.get(me(), 0)
+        if not mine:
+            continue
+        v = to_home(mine, e["currency"], t, rates)  # to home, then to local, so every currency counts
+        if v is None:
+            continue
+        rate = t["fx_manual"] or (rates["rates"].get(local) if rates else None) if local != t["home_currency"] else 1
+        if not rate:
+            continue
+        day = e["date"] or e["created_at"][:10]
+        by_day[day] = by_day.get(day, 0) + v * rate
+    out = {"daily": t["daily_budget"], "currency": local, "today": round(by_day.get(today, 0), 2)}
+    if t["start_date"] and t["end_date"]:
+        start, end = t["start_date"], t["end_date"]
+        if today >= start:
+            last = min(today, end)
+            days = (date.fromisoformat(last) - date.fromisoformat(start)).days + 1
+            spent = sum(v for d, v in by_day.items() if start <= d <= last)
+            out.update(days=days, spent=round(spent, 2), allowed=round(days * t["daily_budget"], 2),
+                       left_today=round(t["daily_budget"] - by_day.get(today, 0), 2) if start <= today <= end else None)
+        total_days = (date.fromisoformat(end) - date.fromisoformat(start)).days + 1
+        out["trip_total"] = round(total_days * t["daily_budget"], 2)
+    return out
+
+
+# ---------- Yotei: the owner's trips show as time off ----------
+
+def tell_yotei(t, force=False):
+    url, token = os.getenv("YOTEI_URL", "").rstrip("/"), os.getenv("YOTEI_TOKEN", "")
+    if not url or not token or not t:
+        return
+    conn = db.get_db()
+    if not force and not conn.execute("SELECT 1 FROM members WHERE trip_id = ? AND user_id = 1", (t["id"],)).fetchone():
+        return
+    try:
+        requests.post(f"{url}/api/tabi/trip", timeout=5, headers={"Authorization": f"Bearer {token}"},
+                      json={"id": t["id"], "name": t["name"], "start": t["start_date"], "end": t["end_date"]})
+    except requests.RequestException:
+        pass
+
+
+# ---------- Calendar link (bookings, cities and planned places, for your phone's calendar) ----------
+
+def _ics_text(v):
+    return (v or "").replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\n", "\\n")
+
+
+@app.get("/api/trips/<int:tid>/calendar-link")
+def calendar_link(tid):
+    t = need_trip(tid)
+    conn = db.get_db()
+    token = t["cal_token"]
+    if not token or request.args.get("new"):
+        token = secrets.token_urlsafe(18)
+        conn.execute("UPDATE trips SET cal_token = ? WHERE id = ?", (token, tid))
+        conn.commit()
+    return jsonify({"path": f"/cal/{token}.ics"})
+
+
+@app.get("/cal/<token>.ics")
+def calendar_feed(token):
+    conn = db.get_db()
+    t = conn.execute("SELECT * FROM trips WHERE cal_token = ?", (token,)).fetchone() if token else None
+    if not t:
+        return bad("Not found.", 404)
+    stamp = datetime.utcnow().strftime("%Y%m%dT%H%M%SZ")
+    lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Tabi//EN", "CALSCALE:GREGORIAN", f"X-WR-CALNAME:{_ics_text(t['name'])}"]
+
+    def event(uid, summary, start, end=None, all_day=False, where=None, desc=None):
+        lines.extend(["BEGIN:VEVENT", f"UID:{uid}@tabi", f"DTSTAMP:{stamp}", f"SUMMARY:{_ics_text(summary)}"])
+        if all_day:
+            lines.append(f"DTSTART;VALUE=DATE:{start.replace('-', '')}")
+            lines.append(f"DTEND;VALUE=DATE:{(date.fromisoformat(end or start) + timedelta(days=1)).strftime('%Y%m%d')}")
+        else:  # local time where you are, with no time zone, so it shows as written
+            lines.append(f"DTSTART:{start.replace('-', '').replace(':', '')}00")
+            lines.append(f"DTEND:{(end or (datetime.fromisoformat(start) + timedelta(hours=1)).strftime('%Y-%m-%dT%H:%M')).replace('-', '').replace(':', '')}00")
+        if where:
+            lines.append(f"LOCATION:{_ics_text(where)}")
+        if desc:
+            lines.append(f"DESCRIPTION:{_ics_text(desc)}")
+        lines.append("END:VEVENT")
+
+    icons = {"flight": "✈️", "train": "🚄", "stay": "🏨", "ticket": "🎟️", "visa": "🛂", "insurance": "🛡️", "other": "📄"}
+    for b in conn.execute("SELECT * FROM bookings WHERE trip_id = ? AND starts IS NOT NULL", (t["id"],)):
+        if b["kind"] == "stay" and b["ends"]:
+            event(f"b{b['id']}-in", f"🏨 Check in: {b['title']}", b["starts"], where=b["place"], desc=f"Ref {b['ref']}" if b["ref"] else None)
+            event(f"b{b['id']}-out", f"🏨 Check out: {b['title']}", b["ends"], where=b["place"])
+        else:
+            event(f"b{b['id']}", f"{icons.get(b['kind'], '📄')} {b['title']}", b["starts"], b["ends"], where=b["place"],
+                  desc="\n".join(x for x in [f"Ref {b['ref']}" if b["ref"] else None, b["notes"]] if x))
+    run_start, run_city, prev = None, None, None
+    days = db.rows(conn.execute("SELECT date, city FROM days WHERE trip_id = ? AND city IS NOT NULL ORDER BY date", (t["id"],)))
+    for d in days + [{"date": None, "city": None}]:
+        if d["city"] != run_city or (prev and d["date"] and (date.fromisoformat(d["date"]) - date.fromisoformat(prev)).days != 1):
+            if run_city:
+                event(f"c{run_start}", f"📍 {run_city}", run_start, prev, all_day=True)
+            run_start, run_city = d["date"], d["city"]
+        prev = d["date"]
+    for p in conn.execute("SELECT * FROM places WHERE trip_id = ? AND date IS NOT NULL", (t["id"],)):
+        if p["time"]:
+            event(f"p{p['id']}", p["name"], f"{p['date']}T{p['time']}", where=p["local_address"] or p["city"], desc=p["notes"])
+        else:
+            event(f"p{p['id']}", p["name"], p["date"], all_day=True, where=p["local_address"] or p["city"], desc=p["notes"])
+    lines.append("END:VCALENDAR")
+    from flask import Response
+    return Response("\r\n".join(lines) + "\r\n", mimetype="text/calendar",
+                    headers={"Content-Disposition": f'inline; filename="{t["name"]}.ics"', "Cache-Control": "no-cache"})
+
+
+# ---------- Weather for each city on its days (forecasts go about two weeks ahead) ----------
+
+WEATHER = {0: ("☀️", "Clear"), 1: ("🌤️", "Mostly clear"), 2: ("⛅", "Partly cloudy"), 3: ("☁️", "Cloudy"), 45: ("🌫️", "Fog"), 48: ("🌫️", "Fog"),
+           51: ("🌦️", "Drizzle"), 53: ("🌦️", "Drizzle"), 55: ("🌦️", "Drizzle"), 61: ("🌧️", "Rain"), 63: ("🌧️", "Rain"), 65: ("🌧️", "Heavy rain"),
+           71: ("🌨️", "Snow"), 73: ("🌨️", "Snow"), 75: ("🌨️", "Heavy snow"), 80: ("🌦️", "Showers"), 81: ("🌧️", "Showers"), 82: ("⛈️", "Heavy showers"),
+           95: ("⛈️", "Thunderstorms"), 96: ("⛈️", "Thunderstorms"), 99: ("⛈️", "Thunderstorms")}
+
+
+def _city_spot(name):
+    key = f"city:{name.lower()}"
+    hit = setting(key)
+    if hit:
+        return json.loads(hit) or None
+    try:
+        r = requests.get("https://geocoding-api.open-meteo.com/v1/search", params={"name": name, "count": 1, "language": "en"}, timeout=8)
+        r.raise_for_status()
+        res = (r.json().get("results") or [None])[0]
+        spot = {"lat": res["latitude"], "lon": res["longitude"]} if res else None
+    except (requests.RequestException, ValueError, KeyError):
+        return None
+    set_setting(key, json.dumps(spot))
+    db.get_db().commit()
+    return spot
+
+
+@app.get("/api/trips/<int:tid>/weather")
+def weather(tid):
+    need_trip(tid)
+    conn = db.get_db()
+    today = now_local().date()
+    last = today + timedelta(days=15)
+    days = db.rows(conn.execute("SELECT date, city FROM days WHERE trip_id = ? AND city IS NOT NULL AND date >= ? AND date <= ?",
+                                (tid, today.isoformat(), last.isoformat())))
+    out = {}
+    by_city = {}
+    for d in days:
+        by_city.setdefault(d["city"], []).append(d["date"])
+    for city, dates in by_city.items():
+        spot = _city_spot(city)
+        if not spot:
+            continue
+        key = f"wx:{city.lower()}:{today.isoformat()}"
+        cached = setting(key)
+        data = json.loads(cached) if cached else None
+        if not data or time.time() - data.get("at", 0) > 3 * 3600:
+            try:
+                r = requests.get("https://api.open-meteo.com/v1/forecast", timeout=8, params={
+                    "latitude": spot["lat"], "longitude": spot["lon"], "timezone": "auto", "forecast_days": 16,
+                    "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max"})
+                r.raise_for_status()
+                data = {"at": time.time(), "daily": r.json()["daily"]}
+                set_setting(key, json.dumps(data))
+                conn.commit()
+            except (requests.RequestException, ValueError, KeyError):
+                continue
+        dl = data["daily"]
+        for i, day in enumerate(dl["time"]):
+            if day in dates:
+                code = dl["weather_code"][i]
+                icon, words = WEATHER.get(code, ("🌡️", "Weather"))
+                out[day] = {"icon": icon, "words": words, "max": round(dl["temperature_2m_max"][i]), "min": round(dl["temperature_2m_min"][i]),
+                            "rain": dl["precipitation_probability_max"][i], "city": city}
+    return jsonify(out)
+
+
+# ---------- Ready-made checklists ----------
+
+CHECKLISTS = {
+    "china": ["Check whether you need a visa for China (rules change, so check GOV.UK travel advice)",
+              "Passport valid for at least 6 months after you get home, with blank pages",
+              "Travel insurance", "Alipay set up with your bank card added (most places don't take cash or foreign cards)",
+              "WeChat set up, with WeChat Pay and your card added", "A VPN on your phone if you need Google, WhatsApp or Instagram",
+              "Offline maps that work in China (Apple Maps or Amap; Google Maps is unreliable there)",
+              "Trip.com or the 12306 app for trains, with your passport details added", "Data: an eSIM or roaming plan that works in China",
+              "Some cash in yuan for backup", "Plug adapter (China uses types A, C and I)",
+              "Translation app with Chinese downloaded for offline use", "Tell your bank you're travelling",
+              "Save hotel names and addresses in Chinese (phrase cards)"],
+    "japan": ["Working holiday visa: check the requirements and apply in time", "Passport valid for the whole stay",
+              "Travel and health insurance for the whole stay", "Proof of funds for the visa",
+              "Job lined up, or a list of ski resorts to apply to", "Somewhere to stay for the first weeks",
+              "Residence card and address registration when you arrive", "Japanese bank account and phone plan",
+              "IC card (Suica or Pasmo) for trains", "Plug adapter (Japan uses type A)", "Yen in cash (cash is still common)"],
+    "packing": ["Passport", "Phone charger and power bank", "Plug adapters", "Headphones", "Medicines and a small first-aid kit",
+                "Toiletries", "Clothes for the weather", "Comfortable walking shoes", "Rain jacket or umbrella", "Sunglasses and sun cream",
+                "Copies of bookings and documents (saved offline)", "Bank cards (two, kept apart)", "Reusable water bottle", "Day bag"],
+}
+
+
+@app.post("/api/trips/<int:tid>/todos/template")
+def add_checklist(tid):
+    need_trip(tid)
+    items = CHECKLISTS.get(body().get("name"))
+    if not items:
+        return bad("Unknown checklist.")
+    conn = db.get_db()
+    have = {r[0].lower() for r in conn.execute("SELECT text FROM todos WHERE trip_id = ?", (tid,))}
+    pos = conn.execute("SELECT COALESCE(MAX(position), 0) FROM todos WHERE trip_id = ?", (tid,)).fetchone()[0]
+    added = 0
+    for text_ in items:
+        if text_.lower() not in have:
+            pos += 1
+            added += 1
+            conn.execute("INSERT INTO todos (trip_id, text, position) VALUES (?, ?, ?)", (tid, text_, pos))
+    conn.commit()
+    return jsonify({"added": added})
+
+
+# ---------- Phrase cards ----------
+
+@app.post("/api/trips/<int:tid>/phrases")
+def add_phrase(tid):
+    need_trip(tid)
+    data = body()
+    conn = db.get_db()
+    pos = conn.execute("SELECT COALESCE(MAX(position), 0) + 1 FROM phrases WHERE trip_id = ?", (tid,)).fetchone()[0]
+    pid = conn.execute("INSERT INTO phrases (trip_id, english, local, note, position) VALUES (?, ?, ?, ?, ?)",
+                       (tid, text(data, "english", 200, True), text(data, "local", 400, True), text(data, "note", 200), pos)).lastrowid
+    conn.commit()
+    return jsonify({"id": pid}), 201
+
+
+@app.put("/api/phrases/<int:pid>")
+def edit_phrase(pid):
+    _own("phrases", pid)
+    data = body()
+    conn = db.get_db()
+    conn.execute("UPDATE phrases SET english = ?, local = ?, note = ? WHERE id = ?",
+                 (text(data, "english", 200, True), text(data, "local", 400, True), text(data, "note", 200), pid))
+    conn.commit()
+    return jsonify({"ok": True})
+
+
+@app.delete("/api/phrases/<int:pid>")
+def delete_phrase(pid):
+    _own("phrases", pid)
+    conn = db.get_db()
+    conn.execute("DELETE FROM phrases WHERE id = ?", (pid,))
+    conn.commit()
+    return "", 204
+
+
+STARTER_PHRASES = {"CNY": [("Hello", "你好 (nǐ hǎo)"), ("Thank you", "谢谢 (xiè xie)"), ("How much is this?", "这个多少钱？(zhè ge duō shǎo qián?)"),
+                           ("Please take me to this address", "请带我去这个地址"), ("Where is the toilet?", "厕所在哪里？"),
+                           ("I don't eat meat", "我不吃肉"), ("No spicy food, please", "请不要辣"), ("The bill, please", "买单"),
+                           ("Can I pay with Alipay?", "可以用支付宝吗？"), ("I'm allergic to nuts", "我对坚果过敏")],
+                   "JPY": [("Hello", "こんにちは (konnichiwa)"), ("Thank you", "ありがとうございます"), ("Excuse me", "すみません (sumimasen)"),
+                           ("How much is this?", "これはいくらですか？"), ("Please take me to this address", "この住所までお願いします"),
+                           ("Where is the toilet?", "トイレはどこですか？"), ("The bill, please", "お会計お願いします")]}
+
+
+@app.post("/api/trips/<int:tid>/phrases/starter")
+def starter_phrases(tid):
+    t = need_trip(tid)
+    items = STARTER_PHRASES.get(t["local_currency"])
+    if not items:
+        return bad("No starter phrases for this trip's country yet. Add your own.")
+    conn = db.get_db()
+    have = {r[0] for r in conn.execute("SELECT english FROM phrases WHERE trip_id = ?", (tid,))}
+    pos = conn.execute("SELECT COALESCE(MAX(position), 0) FROM phrases WHERE trip_id = ?", (tid,)).fetchone()[0]
+    for en, loc in items:
+        if en not in have:
+            pos += 1
+            conn.execute("INSERT INTO phrases (trip_id, english, local, position) VALUES (?, ?, ?, ?)", (tid, en, loc, pos))
+    conn.commit()
+    return jsonify({"ok": True})
+
+
+# ---------- Travel diary ----------
+
+def _diary(conn, tid):
+    entries = db.rows(conn.execute("SELECT d.*, u.display_name AS user_name FROM diary d JOIN users u ON u.id = d.user_id "
+                                   "WHERE d.trip_id = ? ORDER BY d.date, d.user_id", (tid,)))
+    for e in entries:
+        e["photos"] = db.rows(conn.execute("SELECT id, caption FROM diary_photos WHERE diary_id = ? ORDER BY id", (e["id"],)))
+        e["mine"] = e["user_id"] == me()
+    return entries
+
+
+@app.get("/api/trips/<int:tid>/diary")
+def get_diary(tid):
+    need_trip(tid)
+    return jsonify(_diary(db.get_db(), tid))
+
+
+def _diary_entry(conn, tid, day):
+    row = conn.execute("SELECT * FROM diary WHERE trip_id = ? AND user_id = ? AND date = ?", (tid, me(), day)).fetchone()
+    if row:
+        return row["id"]
+    return conn.execute("INSERT INTO diary (trip_id, user_id, date, text, updated_at) VALUES (?, ?, ?, NULL, ?)",
+                        (tid, me(), day, now_local().isoformat(timespec="minutes"))).lastrowid
+
+
+@app.put("/api/trips/<int:tid>/diary/<day>")
+def write_diary(tid, day):
+    need_trip(tid)
+    day = a_date(day, True)
+    conn = db.get_db()
+    did = _diary_entry(conn, tid, day)
+    conn.execute("UPDATE diary SET text = ?, updated_at = ? WHERE id = ?",
+                 (text(body(), "text", 5000), now_local().isoformat(timespec="minutes"), did))
+    conn.commit()
+    return jsonify({"id": did})
+
+
+@app.post("/api/trips/<int:tid>/diary/<day>/photos")
+def add_diary_photos(tid, day):
+    need_trip(tid)
+    day = a_date(day, True)
+    files = request.files.getlist("photo")
+    if not files:
+        return bad("No photo sent.")
+    conn = db.get_db()
+    did = _diary_entry(conn, tid, day)
+    added = 0
+    for f in files[:20]:
+        try:
+            img = _photo(f.read(), 1800)
+        except Exception:
+            continue
+        name = f"{secrets.token_hex(16)}.jpg"
+        img.save(os.path.join(db.PHOTO_DIR, name), "JPEG", quality=82)
+        conn.execute("INSERT INTO diary_photos (diary_id, filename, created_at) VALUES (?, ?, ?)",
+                     (did, name, now_local().isoformat(timespec="minutes")))
+        added += 1
+    conn.commit()
+    return jsonify({"added": added}), 201 if added else 400
+
+
+def _diary_photo(pid):
+    row = db.get_db().execute("SELECT p.*, d.trip_id, d.user_id FROM diary_photos p JOIN diary d ON d.id = p.diary_id WHERE p.id = ?",
+                              (pid,)).fetchone()
+    if not row:
+        raise LookupError
+    need_trip(row["trip_id"])
+    return row
+
+
+@app.get("/api/diary-photos/<int:pid>")
+def diary_photo(pid):
+    row = _diary_photo(pid)
+    resp = send_from_directory(db.PHOTO_DIR, row["filename"], mimetype="image/jpeg")
+    resp.headers["Cache-Control"] = "private, max-age=31536000"
+    return resp
+
+
+@app.delete("/api/diary-photos/<int:pid>")
+def delete_diary_photo(pid):
+    row = _diary_photo(pid)
+    if row["user_id"] != me():
+        return bad("You can only remove your own photos.", 403)
+    try:
+        os.remove(os.path.join(db.PHOTO_DIR, row["filename"]))
+    except OSError:
+        pass
+    conn = db.get_db()
+    conn.execute("DELETE FROM diary_photos WHERE id = ?", (pid,))
+    conn.commit()
+    return "", 204
+
+
+# ---------- Phone reminders (ntfy) ----------
+
+def user_setting(uid, key, default=""):
+    row = db.get_db().execute("SELECT value FROM user_settings WHERE user_id = ? AND key = ?", (uid, key)).fetchone()
+    return row[0] if row and row[0] is not None else default
+
+
+def _name(conn, uid):
+    r = conn.execute("SELECT display_name FROM users WHERE id = ?", (uid,)).fetchone()
+    return r[0] if r else "Someone"
+
+
+def money_text(v, cur):
+    return f"{SYMBOLS.get(cur, cur + ' ')}{v:,.2f}".replace(".00", "")
+
+
+def ntfy(topic, title, message, tags="airplane"):
+    if not topic:
+        return False
+    head = {"Title": title if title.isascii() else f"=?UTF-8?B?{__import__('base64').b64encode(title.encode()).decode()}?=", "Tags": tags}
+    try:
+        return requests.post(f"https://ntfy.sh/{urllib.parse.quote(topic)}", data=message.encode(), headers=head, timeout=8).ok
+    except requests.RequestException:
+        return False
+
+
+def notify_user(conn, uid, title, message, tags="airplane", kind="costs"):
+    if user_setting(uid, f"alert_{kind}", "1") != "1":
+        return False
+    return ntfy(user_setting(uid, "ntfy_topic"), title, message, tags)
+
+
+def cost_added(conn, tid, eid):
+    """Tell the others on the trip when someone adds a cost, with what they owe for it."""
+    t = conn.execute("SELECT * FROM trips WHERE id = ?", (tid,)).fetchone()
+    e = dict(conn.execute("SELECT * FROM expenses WHERE id = ?", (eid,)).fetchone())
+    e["split"] = json.loads(e["split"])
+    members = [m["id"] for m in _members(conn, tid)]
+    _, sh = _parts(e, members)
+    who = _name(conn, me())
+    for u in members:
+        if u == me():
+            continue
+        mine = sh.get(u, 0)
+        msg = f"{money_text(e['amount'], e['currency'])} for {e['title']}." + (f" Your share: {money_text(mine, e['currency'])}." if mine else "")
+        notify_user(conn, u, f"{who} added a cost to {t['name']}", msg, "moneybag")
+
+
+@app.get("/api/me/alerts")
+def get_alerts():
+    return jsonify({"topic": user_setting(me(), "ntfy_topic"), "costs": user_setting(me(), "alert_costs", "1") == "1",
+                    "travel": user_setting(me(), "alert_travel", "1") == "1", "morning": user_setting(me(), "alert_morning", "1") == "1"})
+
+
+@app.put("/api/me/alerts")
+def put_alerts():
+    data = body()
+    conn = db.get_db()
+    topic = (data.get("topic") or "").strip()
+    if topic and (not 6 <= len(topic) <= 64 or not all(c.isalnum() or c in "-_" for c in topic)):
+        return bad("A topic is 6-64 letters, numbers, - or _.")
+    for k, v in (("ntfy_topic", topic), ("alert_costs", "1" if data.get("costs") else "0"),
+                 ("alert_travel", "1" if data.get("travel") else "0"), ("alert_morning", "1" if data.get("morning") else "0")):
+        conn.execute("INSERT INTO user_settings (user_id, key, value) VALUES (?, ?, ?) ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value",
+                     (me(), k, v))
+    conn.commit()
+    return get_alerts()
+
+
+@app.post("/api/me/alerts/test")
+def test_alert():
+    topic = user_setting(me(), "ntfy_topic")
+    if not topic:
+        return bad("Add your ntfy topic first.")
+    return jsonify({"ok": True}) if ntfy(topic, "Tabi", "Reminders work. ✈️", "white_check_mark") else bad("ntfy didn't take it. Check the topic.", 502)
+
+
+def _once(conn, key):
+    if conn.execute("SELECT 1 FROM notified WHERE key = ?", (key,)).fetchone():
+        return False
+    conn.execute("INSERT INTO notified (key, at) VALUES (?, ?)", (key, now_local().isoformat(timespec="minutes")))
+    return True
+
+
+@app.cli.command("remind")
+def remind():
+    """Every 10 minutes (cron): flights and trains in 2 hours, check-out mornings, and a morning plan on each trip day."""
+    conn = db.connect()
+    g.db = conn
+    now = now_local()
+    today = now.date().isoformat()
+    soon = (now + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M")
+    icons = {"flight": ("✈️", "airplane"), "train": ("🚄", "train"), "ticket": ("🎟️", "ticket")}
+    for t in conn.execute("SELECT * FROM trips").fetchall():
+        members = [r[0] for r in conn.execute("SELECT user_id FROM members WHERE trip_id = ?", (t["id"],))]
+        # Departures in the next two hours
+        for b in conn.execute("SELECT * FROM bookings WHERE trip_id = ? AND status = 'booked' AND kind IN ('flight', 'train', 'ticket') "
+                              "AND starts > ? AND starts <= ?", (t["id"], now.strftime("%Y-%m-%dT%H:%M"), soon)):
+            if _once(conn, f"soon:{b['id']}:{b['starts']}"):
+                icon, tag = icons[b["kind"]]
+                for u in members:
+                    notify_user(conn, u, f"{icon} {b['title']} at {b['starts'][11:16]}",
+                                " · ".join(x for x in [b["place"], f"Ref {b['ref']}" if b["ref"] else None] if x) or "In about two hours.", tag, "travel")
+        # Check-out mornings, at 08:00
+        if now.hour >= 8:
+            for b in conn.execute("SELECT * FROM bookings WHERE trip_id = ? AND kind = 'stay' AND substr(ends, 1, 10) = ?", (t["id"], today)):
+                if _once(conn, f"out:{b['id']}:{today}"):
+                    for u in members:
+                        notify_user(conn, u, f"🏨 Check out by {b['ends'][11:16]}", b["title"], "hotel", "travel")
+        # Morning plan on each day of the trip, at 08:00
+        if t["start_date"] and t["start_date"] <= today <= (t["end_date"] or today) and now.hour >= 8 and _once(conn, f"morning:{t['id']}:{today}"):
+            day = conn.execute("SELECT city FROM days WHERE trip_id = ? AND date = ?", (t["id"], today)).fetchone()
+            plan = [f"{p['time'] + ' ' if p['time'] else ''}{p['name']}" for p in
+                    conn.execute("SELECT * FROM places WHERE trip_id = ? AND date = ? ORDER BY COALESCE(time, '99')", (t["id"], today))]
+            moves = [f"{b['starts'][11:16]} {b['title']}" for b in
+                     conn.execute("SELECT * FROM bookings WHERE trip_id = ? AND substr(starts, 1, 10) = ? ORDER BY starts", (t["id"], today))]
+            n = (date.fromisoformat(today) - date.fromisoformat(t["start_date"])).days + 1
+            msg = "\n".join(moves + plan) or "Nothing planned yet. Enjoy the day."
+            for u in members:
+                notify_user(conn, u, f"Day {n}{' in ' + day['city'] if day and day['city'] else ''}", msg, "sunrise", "morning")
+    conn.commit()
+    conn.close()
 
 
 # ---------- Settings, CSV export, updates ----------
