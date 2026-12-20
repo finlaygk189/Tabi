@@ -1,4 +1,23 @@
 'use strict';
+
+// Copy text. Phones only allow the modern clipboard on https pages, so on the plain http address
+// fall back to the older way (a hidden text box), which works there too.
+async function copyText(text) {
+  if (navigator.clipboard && window.isSecureContext) {
+    try { await navigator.clipboard.writeText(text); return true; } catch { /* try the old way */ }
+  }
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;font-size:16px';
+  (document.querySelector('dialog[open]') || document.body).append(ta);
+  ta.focus();
+  ta.setSelectionRange(0, text.length);
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch { ok = false; }
+  ta.remove();
+  return ok;
+}
 // Tabi: shared trip planner. Vanilla JS, no build step, built with h() (no innerHTML).
 
 // ---------- Helpers ----------
@@ -439,7 +458,7 @@ function bookingSheet(b) {
   openSheet(b ? b.title : 'Add a booking',
     h('div', { class: 'grid2' }, field('Kind', kind), field('Status', status)), field('What', title),
     h('div', { class: 'grid2' }, field('Starts', starts), field('Ends', ends)), field('Reference', ref), field('Where', place), field('Notes', notes),
-    b && b.ref ? h('button', { class: 'secondary', onclick: async () => { try { await navigator.clipboard.writeText(b.ref); toast('Reference copied.'); } catch { toast(b.ref); } } }, `Copy reference ${b.ref}`) : null,
+    b && b.ref ? h('button', { class: 'secondary', onclick: async () => { if (await copyText(b.ref)) toast('Reference copied.'); else toast(`Couldn't copy. It's ${b.ref}`); } }, `Copy reference ${b.ref}`) : null,
     h('button', { class: 'primary', onclick: async () => {
       const body = { kind: kind.value, title: title.value, status: status.value, starts: starts.value, ends: ends.value, ref: ref.value, place: place.value, notes: notes.value };
       if (await run(() => api(b ? `/api/bookings/${b.id}` : `/api/trips/${t.id}/bookings`, { method: b ? 'PUT' : 'POST', body }), 'Saved.')) { closeSheet(); reload(); }
@@ -572,7 +591,7 @@ async function openSettings() {
           fill(inviteBox, h('div', { class: 'small muted' }, `Works once, until ${niceDate(r.expires_at)}. They need Tailscale on to open it.`),
             h('div', { class: 'copy-box' }, box, h('button', { class: 'primary', onclick: async () => {
               if (navigator.share) { try { await navigator.share({ title: `Plan ${tr.name} with me on Tabi`, url: link }); return; } catch { /* copy instead */ } }
-              try { await navigator.clipboard.writeText(link); toast('Link copied.'); } catch { box.select(); }
+              if (await copyText(link)) toast('Link copied.'); else { box.select(); toast('Press and hold the link to copy it.'); }
             } }, navigator.share ? 'Share' : 'Copy')));
         } }, `+ Invite someone to ${tr.name}`),
         notOn.length ? h('div', { class: 'row', style: 'flex-wrap:wrap;gap:6px' }, h('span', { class: 'small muted' }, 'Already has a login:'),
