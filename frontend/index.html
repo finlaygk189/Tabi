@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#F6F5F2" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#131417" media="(prefers-color-scheme: dark)">
-<script>try { var t = localStorage.getItem('tabi:theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}</script>
+<script>try { var m = document.cookie.match(/(?:^|; )suite_theme=(auto|light|dark)/), t = m ? m[1] : localStorage.getItem('tabi:theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; } catch (e) {}</script>
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Tabi">
 <link rel="manifest" href="/manifest.webmanifest">
@@ -15,6 +15,7 @@
 <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;600;700;800&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="/vendor/leaflet/leaflet.css">
 <link rel="stylesheet" href="/styles.css">
+<link rel="stylesheet" href="/suite.css">
 <title>Tabi</title>
 </head>
 <body>
@@ -25,8 +26,7 @@
       <h1 id="title">Trips</h1>
     </div>
     <div class="top-actions">
-      <a class="app-switch" id="sekai-link" href="#" hidden title="Switch to Sekai"><b>世</b><span>Sekai</span></a>
-      <a class="icon-btn" id="hub-link" hidden href="#" aria-label="Hub"><svg class="i" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></svg></a>
+      <span id="apps-spot"></span>
       <button class="icon-btn" id="settings-btn" aria-label="Settings"><svg class="i" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg></button>
     </div>
   </header>
@@ -49,6 +49,7 @@
 </dialog>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 <script src="/vendor/leaflet/leaflet.js"></script>
+<script src="/suite.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

@@ -884,34 +884,24 @@ function seg(options, value, onPick) {
 
 // ---------- Settings ----------
 
-async function openSettings() {
+async function openSettings(start) {
   const st = await run(() => api('/api/settings'));
   if (!st) return;
   state.settings = st;
   const t = state.trip;
-  const dn = input('text', state.me.display_name, { maxlength: 30 });
-  const un = input('text', state.me.username, { maxlength: 24, autocapitalize: 'none' });
-  const pw = input('password', '', { autocomplete: 'new-password', placeholder: 'Leave empty to keep it' });
-  const sk = input('url', state.me.sekai_own || '', { maxlength: 200, autocapitalize: 'none', placeholder: state.me.sekai_url && !state.me.sekai_own ? `Found it: ${state.me.sekai_url}` : 'https://…' });
-  const theme = select([['auto', 'Same as my phone'], ['light', 'Light'], ['dark', 'Dark']], (() => { try { return localStorage.getItem('tabi:theme') || 'auto'; } catch { return 'auto'; } })());
-  theme.addEventListener('change', () => {
-    try { if (theme.value === 'auto') localStorage.removeItem('tabi:theme'); else localStorage.setItem('tabi:theme', theme.value); } catch { /* */ }
-    if (theme.value === 'auto') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = theme.value;
-  });
-  const peopleBox = h('div', { class: 'stack' });
+  const peopleBox = h('div', { class: 'stack' }), inviteBox = h('div', { class: 'stack' });
   const drawPeople = async () => {
-    if (!t) return;
     await loadTrip();
     const tr = state.trip;
     const everyone = st.is_admin ? await api('/api/people').catch(() => []) : [];
     const notOn = everyone.filter((u) => !tr.members.some((m) => m.id === u.id));
     fill(peopleBox,
-      tr.members.map((m) => h('div', { class: 'measure-row', style: 'display:flex;justify-content:space-between;padding:6px 0' },
+      h('div', { class: 'card' }, tr.members.map((m) => h('div', { class: 'row between', style: 'padding:6px 0' },
         h('span', {}, h('b', {}, m.id === state.me.id ? `${m.display_name} (you)` : m.display_name), h('span', { class: 'muted' }, ` @${m.username}`)),
         st.is_admin && m.id !== tr.created_by ? h('button', { class: 'link', style: 'color:var(--danger);padding:0;min-height:0', onclick: async () => {
           if (!confirm(`Take ${m.display_name} off this trip? Their account stays.`)) return;
           if (await run(() => api(`/api/trips/${tr.id}/members/${m.id}`, { method: 'DELETE' }), 'Removed.')) drawPeople();
-        } }, 'Remove') : null)),
+        } }, 'Remove') : null))),
       st.is_admin ? [
         h('button', { class: 'secondary', onclick: async () => {
           const r = await run(() => api(`/api/trips/${tr.id}/invite`, { method: 'POST' }));
@@ -928,30 +918,44 @@ async function openSettings() {
           notOn.map((u) => h('button', { class: 'chip', onclick: async () => { if (await run(() => api(`/api/trips/${tr.id}/members`, { method: 'POST', body: { user_id: u.id } }), `${u.display_name} added.`)) drawPeople(); } }, `+ ${u.display_name}`))) : null,
       ] : null);
   };
-  const inviteBox = h('div', { class: 'stack' });
-  if (t) drawPeople();
-  openSheet('Settings',
-    t ? [h('div', { class: 'section-title' }, t.name), h('button', { class: 'secondary', onclick: () => tripSheet(state.trip) }, 'Trip details, dates and money'),
-      calendarBox(t),
-      h('div', { class: 'section-title' }, 'Who\'s on this trip'), peopleBox, inviteBox] : null,
-    h('div', { class: 'section-title' }, 'You'),
-    h('div', { class: 'grid2' }, field('Your name', dn), field('Username', un)),
-    st.is_admin ? h('p', { class: 'hint' }, 'You log in with your Yotei password; leave the username box empty.') : field('New password', pw),
-    field('Your Sekai', sk),
-    h('p', { class: 'hint' }, 'The Sekai button at the top goes here. Leave it empty and Tabi finds your own Sekai on this server.'),
-    h('button', { class: 'primary', onclick: async () => {
-      const r = await run(() => api('/api/me', { method: 'PUT', body: { display_name: dn.value, username: un.value, sekai_url: sk.value, ...(pw.value ? { password: pw.value } : {}) } }), 'Saved.');
-      if (r) { state.me = r; pw.value = ''; drawSwitch(); }
-    } }, 'Save'),
-    alertsBox(),
-    h('div', { class: 'section-title' }, 'Appearance'), field('Theme', theme),
-    st.is_admin ? updateSection(st) : null,
-    h('button', { class: 'secondary', style: 'margin-top:12px', onclick: async () => {
-      await api('/api/logout', { method: 'POST' });
-      try { for (const k of await caches.keys()) await caches.delete(k); } catch { /* */ }
-      location.href = '/login';
-    } }, 'Log out'),
-    h('p', { class: 'hint' }, `Version ${st.version || 'unknown'}. Maps © OpenStreetMap contributors. Exchange rates: European Central Bank via Frankfurter.`));
+  const youPage = () => {
+    const dn = input('text', state.me.display_name, { maxlength: 30 });
+    const un = input('text', state.me.username, { maxlength: 24, autocapitalize: 'none' });
+    const pw = input('password', '', { autocomplete: 'new-password', placeholder: 'Leave empty to keep it' });
+    const sk = input('url', state.me.sekai_own || '', { maxlength: 200, autocapitalize: 'none', placeholder: state.me.sekai_url && !state.me.sekai_own ? `Found it: ${state.me.sekai_url}` : 'https://…' });
+    return [h('div', { class: 'grid2' }, field('Your name', dn), field('Username', un)),
+      st.is_admin ? h('p', { class: 'hint' }, 'You log in with your Yotei password; leave the username box empty.') : field('New password', pw),
+      field('Your Sekai', sk),
+      h('p', { class: 'hint' }, 'Sekai in the apps menu (top right) goes here. Leave it empty and Tabi finds your own Sekai on this server.'),
+      h('button', { class: 'primary', onclick: async () => {
+        const r = await run(() => api('/api/me', { method: 'PUT', body: { display_name: dn.value, username: un.value, sekai_url: sk.value, ...(pw.value ? { password: pw.value } : {}) } }), 'Saved.');
+        if (r) { state.me = r; pw.value = ''; }
+      } }, 'Save')];
+  };
+  const others = t ? t.members.filter((m) => m.id !== state.me.id).map((m) => m.display_name) : [];
+  openSheet('Settings', Suite.settings([
+    t && 'This trip',
+    t && { id: 'trip', title: t.name, icon: 'plane', summary: 'Dates, money, budget and calendar link',
+      body: () => [h('button', { class: 'secondary', onclick: () => tripSheet(state.trip) }, 'Trip details, dates and money'), calendarBox(t)] },
+    t && { id: 'people', title: 'People on this trip', icon: 'people', summary: others.length ? `With ${others.join(', ')}` : 'Just you',
+      body: () => { drawPeople(); return [peopleBox, inviteBox]; } },
+    'You',
+    { id: 'you', title: 'You', icon: 'you', summary: `${state.me.display_name} · @${state.me.username}`, body: youPage },
+    { id: 'reminders', title: 'Phone reminders', icon: 'bell', summary: 'Costs, departures and the morning plan', body: () => alertsBox() },
+    'App',
+    Suite.appearance(),
+    st.is_admin ? Suite.update({ what: 'Tabi' }) : null,
+  ], {
+    start: typeof start === 'string' ? start : null,
+    footer: Suite.footer({
+      version: st.version, credits: 'Maps © OpenStreetMap contributors. Exchange rates: European Central Bank via Frankfurter.',
+      onLogout: async () => {
+        await api('/api/logout', { method: 'POST' });
+        try { for (const k of await caches.keys()) await caches.delete(k); } catch { /* */ }
+        location.href = '/login';
+      },
+    }),
+  }));
 }
 document.getElementById('settings-btn').addEventListener('click', openSettings);
 
@@ -974,12 +978,12 @@ function calendarBox(t) {
 
 // Phone reminders through ntfy: costs others add, leaving for flights and trains, check-out and the morning plan.
 function alertsBox() {
-  const box = h('div', { class: 'stack' }, h('div', { class: 'section-title' }, 'Phone reminders'));
+  const box = h('div', { class: 'stack' });
   api('/api/me/alerts').then((a) => {
     const topic = input('text', a.topic, { maxlength: 64, autocapitalize: 'none', placeholder: 'e.g. finlay-tabi-7k2q' });
     const costs = check('When someone else adds a cost', a.costs), travel = check('2 hours before flights, trains and tickets', a.travel),
       morning = check('Each morning of the trip: the day\'s plan and check-outs', a.morning);
-    box.append(h('p', { class: 'hint', style: 'margin-top:-6px' }, 'Install the ntfy app, subscribe to a topic name only you know, and put the same name here.'),
+    box.append(h('p', { class: 'hint' }, 'Install the ntfy app, subscribe to a topic name only you know, and put the same name here.'),
       field('ntfy topic', topic), costs.el, travel.el, morning.el,
       h('div', { class: 'btn-row' },
         h('button', { class: 'secondary', onclick: () => run(() => api('/api/me/alerts', { method: 'PUT', body: { topic: topic.value, costs: costs.box.checked, travel: travel.box.checked, morning: morning.box.checked } }), 'Saved.') }, 'Save'),
@@ -988,44 +992,12 @@ function alertsBox() {
   return box;
 }
 
-// Top right: a button over to your own Sekai (yours, or a mate's own copy), and the hub for the owner.
+// Top right: the apps menu (every app for the owner; this one and their own Sekai for a mate).
 function drawSwitch() {
-  const me = state.me || {}, sekai = document.getElementById('sekai-link'), hub = document.getElementById('hub-link');
-  sekai.hidden = !me.sekai_url; if (me.sekai_url) sekai.href = me.sekai_url;
-  hub.hidden = !me.is_admin; hub.href = (state.settings && state.settings.hub_url) || `http://${location.hostname}:8000`;
+  const spot = document.getElementById('apps-spot');
+  spot.replaceChildren(Suite.appsButton(() => ({ current: 'tabi', owner: !!(state.me && state.me.is_admin), sekai: state.me && state.me.sekai_url })));
 }
 
-function updateSection(st) {
-  const log = h('pre', { class: 'update-log', hidden: true });
-  const status = h('p', { class: 'hint' }, 'Updates Tabi and the rest of the server. It also updates itself every night at 04:00.');
-  const btn = h('button', { class: 'secondary', onclick: async () => {
-    let before;
-    try { before = (await api('/api/version')).commit; await api('/api/update', { method: 'POST' }); } catch (e) { toast(e.message); return; }
-    btn.disabled = true; btn.textContent = 'Updating…'; log.hidden = false;
-    const started = Date.now();
-    const poll = async () => {
-      let v = null;
-      try { v = await api('/api/version'); } catch { /* restarting */ }
-      if (v) {
-        fill(log, v.log.join('\n'));
-        if (v.commit && v.commit !== before) {
-          status.textContent = `Updated to ${v.commit}. Reloading…`;
-          try { for (const k of await caches.keys()) if (!k.endsWith('-data')) await caches.delete(k); } catch { /* */ }
-          setTimeout(() => location.reload(), 1200);
-          return;
-        }
-        const lastStart = v.log.map((l) => l.startsWith('=== Update started')).lastIndexOf(true);
-        if (lastStart >= 0 && v.log.slice(lastStart).some((l) => l.startsWith('=== Done')) && Date.now() - started > 6000) {
-          status.textContent = 'All done. Everything was already up to date, or see the log.'; btn.disabled = false; btn.textContent = 'Update now'; return;
-        }
-      }
-      if (Date.now() - started > 4 * 60000) { status.textContent = 'Still going. Check back in a few minutes.'; btn.disabled = false; btn.textContent = 'Update now'; return; }
-      setTimeout(poll, 3000);
-    };
-    setTimeout(poll, 3000);
-  } }, 'Update now');
-  return [h('div', { class: 'section-title' }, 'Update'), status, btn, log];
-}
 
 // ---------- Offline ----------
 
@@ -1056,6 +1028,7 @@ async function boot() {
   try {
     [state.me, state.settings] = await Promise.all([api('/api/me'), api('/api/settings')]);
   } catch (e) { toast(e.message); }
+  Suite.theme.adopt('tabi:theme');
   drawSwitch();
   let spot = {};
   try { spot = JSON.parse(localStorage.getItem('tabi:spot') || '{}'); } catch { /* */ }

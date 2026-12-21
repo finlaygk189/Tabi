@@ -2,8 +2,8 @@
 // The app's files come from the cache straight away and are refreshed in the background. Data (the trip,
 // places, bookings, costs) comes from the server when it answers within a few seconds, otherwise from the last
 // copy. Changes need signal.
-const VERSION = 'tabi-v3';
-const SHELL = ['/', '/app.js', '/styles.css', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png', '/vendor/leaflet/leaflet.js', '/vendor/leaflet/leaflet.css'];
+const VERSION = 'tabi-v4';
+const SHELL = ['/', '/app.js', '/styles.css', '/suite.js', '/suite.css', '/manifest.webmanifest', '/icon-192.png', '/icon-512.png', '/vendor/leaflet/leaflet.js', '/vendor/leaflet/leaflet.css'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL)).catch(() => {}).then(() => self.skipWaiting()));

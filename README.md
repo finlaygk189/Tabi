@@ -17,7 +17,7 @@ A trip planner for planning with friends, running on my own server over Tailscal
 - **Checklists:** ready-made to-dos for China, a Japan working holiday and packing.
 - **Calendar link:** subscribe to a trip in your phone's calendar (bookings, cities and planned places). Trip dates also show in Yotei as time off.
 - **Phone reminders** (ntfy): when someone else adds a cost, 2 hours before flights and trains, and each morning of the trip with the day's plan and check-outs. Each person sets their own topic in Settings.
-- **Sekai button:** jumps to your own Sekai on the server (a mate's own copy for them).
+- **Apps menu** (top right, the same in every app): hop to your other apps. A mate sees Tabi and their own Sekai.
 - **Savings:** a trip can show your savings goal from Yotei. Only the server's owner sees it.
 - **No signal:** opened from the home screen on the secure address, the last copy of each trip stays readable abroad or on a plane. Changes need signal.
 

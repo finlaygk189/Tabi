@@ -58,10 +58,7 @@ svg.i { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-widt
 .brand { font-size: 13px; font-weight: 600; color: var(--accent-text); }
 h1 { margin: 2px 0 0; font-size: 26px; font-weight: 800; letter-spacing: -0.02em; }
 .top-actions { display: flex; gap: 8px; }
-.app-switch { height: 44px; padding: 0 14px 0 10px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); display: inline-flex; align-items: center; gap: 8px; color: var(--ink); text-decoration: none; font-weight: 700; flex: none; }
-.app-switch b { width: 26px; height: 26px; border-radius: 8px; background: #7C3AED; color: #fff; display: inline-flex; align-items: center; justify-content: center; font-size: 15px; }
-.app-switch:hover { border-color: var(--ink); }
-.app-switch[hidden], .icon-btn[hidden] { display: none; }
+#apps-spot { display: contents; }
 .icon-btn { width: 44px; height: 44px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); display: inline-flex; align-items: center; justify-content: center; color: var(--ink); text-decoration: none; flex: none; }
 
 /* Bottom tabs */
