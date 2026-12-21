@@ -179,7 +179,7 @@
           type: 'button', role: 'radio', 'aria-checked': String(theme.get() === v), onclick: () => { theme.set(v); draw(); } }, l)));
         draw();
         return [el('div', { class: 'suite-label' }, 'Theme'), box,
-          el('p', { class: 'hint' }, 'Auto follows your phone or computer. This changes Yotei, Kintore, Tabi and the hub together on this device; Sekai stays dark for now.')];
+          el('p', { class: 'hint' }, 'Auto follows your phone or computer. This changes Yotei, Kintore, Tabi, Sekai and the hub together on this device.')];
       },
     };
   }
