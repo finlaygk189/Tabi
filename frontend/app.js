@@ -143,6 +143,7 @@ function render() {
   for (const b of tabbar.querySelectorAll('button')) {
     if (b.dataset.tab === state.tab) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
   }
+  view.dataset.tab = inTrip ? state.tab : 'trips';  // big screens lay each tab out differently
   if (!inTrip) return renderTrips();
   return ({ plan: renderPlan, places: renderPlaces, bookings: renderBookings, money: renderMoney }[state.tab] || renderPlan)();
 }

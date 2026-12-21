@@ -236,3 +236,17 @@ dialog.sheet::backdrop { background: rgba(0,0,0,0.45); }
 .show-card .en { font-size: 17px; color: #555; }
 .show-card .tap { position: absolute; bottom: calc(16px + env(safe-area-inset-bottom)); font-size: 13px; color: #888; }
 .stack { display: flex; flex-direction: column; gap: 10px; }
+
+/* Big screens: use the width. Lists become card grids; Money stays a readable width. */
+@media (min-width: 1400px) {
+  .wrap { max-width: 1360px; padding-left: 32px; padding-right: 32px; }
+  #view[data-tab="money"] { max-width: 860px; margin: 0 auto; }
+  #view[data-tab="trips"], #view[data-tab="plan"], #view[data-tab="places"], #view[data-tab="bookings"] {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 10px 12px; align-items: start; }
+  #view[data-tab="trips"] > :not(.trip-card), #view[data-tab="plan"] > :not(.day),
+  #view[data-tab="places"] > :not(.place), #view[data-tab="bookings"] > :not(.booking) { grid-column: 1 / -1; }
+  #view .trip-card, #view .day, #view .place, #view .booking { margin: 0 !important; }
+}
+@media (min-width: 2200px) {
+  .wrap { max-width: 1900px; }
+}
