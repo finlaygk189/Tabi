@@ -1283,6 +1283,41 @@ def savings():
 
 
 
+# ---------- Today (for the hub's Today page, via Yotei) ----------
+
+@app.get("/api/today")
+def today_summary():
+    """The trip you're on (today's plan and budget), or the next one coming up."""
+    conn = db.get_db()
+    today = now_local().date().isoformat()
+    trips = conn.execute("SELECT t.* FROM trips t JOIN members m ON m.trip_id = t.id WHERE m.user_id = ? "
+                         "AND t.start_date IS NOT NULL AND COALESCE(t.end_date, t.start_date) >= ? ORDER BY t.start_date, t.id",
+                         (me(), today)).fetchall()
+    if not trips:
+        return jsonify({"trip": None})
+    t = trips[0]
+    out = {"id": t["id"], "name": t["name"], "emoji": t["emoji"], "start": t["start_date"], "end": t["end_date"]}
+    if t["start_date"] > today:
+        out["days_until"] = (date.fromisoformat(t["start_date"]) - date.fromisoformat(today)).days
+        return jsonify({"trip": out})
+    end = t["end_date"] or t["start_date"]
+    out["day"] = (date.fromisoformat(today) - date.fromisoformat(t["start_date"])).days + 1
+    out["days"] = (date.fromisoformat(end) - date.fromisoformat(t["start_date"])).days + 1
+    city = conn.execute("SELECT city FROM days WHERE trip_id = ? AND date = ?", (t["id"], today)).fetchone()
+    out["city"] = city[0] if city else None
+    out["plan"] = [{"name": p["name"], "time": p["time"], "done": bool(p["done"])} for p in conn.execute(
+        "SELECT name, time, done FROM places WHERE trip_id = ? AND date = ? ORDER BY COALESCE(time, '99'), id", (t["id"], today))]
+    expenses = db.rows(conn.execute("SELECT * FROM expenses WHERE trip_id = ?", (t["id"],)))
+    for e in expenses:
+        e["split"] = json.loads(e["split"])
+    members = [m["id"] for m in _members(conn, t["id"])]
+    try:
+        out["budget"] = _budget(t, expenses, members, fx_rates(t["home_currency"]))
+    except Exception:
+        out["budget"] = None
+    return jsonify({"trip": out})
+
+
 # ---------- Spending budget ----------
 
 def _budget(t, expenses, members, rates):

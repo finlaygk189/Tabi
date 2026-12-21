@@ -1032,6 +1032,8 @@ async function boot() {
   drawSwitch();
   let spot = {};
   try { spot = JSON.parse(localStorage.getItem('tabi:spot') || '{}'); } catch { /* */ }
+  const linked = Number(new URLSearchParams(location.search).get('trip')) || 0;  // from the hub's Today page
+  if (linked) { history.replaceState(null, '', '/'); state.tab = 'plan'; await openTrip(linked, 'plan'); return; }
   if (spot.trip) { state.tab = spot.tab || 'plan'; await openTrip(spot.trip, state.tab); } else render();
 }
 boot();
