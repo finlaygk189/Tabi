@@ -250,3 +250,4 @@ dialog.sheet::backdrop { background: rgba(0,0,0,0.45); }
 @media (min-width: 2200px) {
   .wrap { max-width: 1900px; }
 }
+#sheet-body .stack > select { height: 48px; border-radius: 12px; border: 1px solid var(--line); background: var(--card); padding: 0 12px; font-size: 16px; width: 100%; }

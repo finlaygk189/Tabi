@@ -611,6 +611,25 @@ function oweText(from, to, amount, cur) {
   return `${nameOf(from)} owes ${nameOf(to)} ${money(amount, cur)}`;
 }
 
+// When you're the only one on a trip, splitting and "who paid" have no one to pick: say so, and add people in one tap.
+function addPeopleCard(t, after) {
+  const box = h('div', { class: 'card stack' },
+    h('b', {}, 'Splitting costs with someone?'),
+    h('p', { class: 'hint' }, 'Add them to this trip first. Then every cost lets you pick who paid (them, you, or several of you) and who it\'s for.'));
+  const chips = h('div', { class: 'row', style: 'flex-wrap:wrap;gap:6px' });
+  box.append(chips, h('button', { class: 'secondary', onclick: () => { closeSheet(); openSettings('people'); } }, 'Invite someone new'));
+  if (state.settings.is_admin) {
+    api('/api/people').then((everyone) => {
+      const notOn = everyone.filter((u) => !t.members.some((m) => m.id === u.id));
+      fill(chips, notOn.length ? [h('span', { class: 'small muted' }, 'Already has a login:'),
+        notOn.map((u) => h('button', { class: 'chip', onclick: async () => {
+          if (await run(() => api(`/api/trips/${t.id}/members`, { method: 'POST', body: { user_id: u.id } }), `${u.display_name} is on ${t.name} now.`)) { await loadTrip(); after ? after() : render(); }
+        } }, `+ ${u.display_name}`))] : null);
+    }).catch(() => {});
+  }
+  return box;
+}
+
 function renderMoney() {
   const t = state.trip, m = t.money, home = t.home_currency, local = t.local_currency;
   const parts = [];
@@ -623,6 +642,7 @@ function renderMoney() {
       h('div', { class: 'small muted', style: 'margin-bottom:8px' }, m.rate ? `${money(1, home)} = ${money(m.rate, local)} (${m.rate_date === 'set by hand' ? 'your own rate' : `European Central Bank, ${m.rate_date}`})` : 'No exchange rate yet. Set one in the trip details.'),
       h('div', { class: 'convert' }, a, h('span', {}, '⇄'), b)));
   }
+  if (!t.shared) parts.push(addPeopleCard(t));
   parts.push(budgetCard(t));
   parts.push(h('div', { class: 'section-title' }, 'So far'),
     h('div', { class: 'money-top' },
@@ -850,7 +870,7 @@ function expenseSheet(e, opts = {}) {
     field('What for', title), h('div', { class: 'grid2' }, field('Amount', amount), field('Currency', cur)),
     h('div', { class: 'grid2' }, field('Kind', cat), field('Date', date)),
     h('div', { class: 'section-title' }, 'Who paid'), payBox,
-    t.shared ? [h('div', { class: 'section-title' }, 'Who it\'s for'), splitBox] : null,
+    t.shared ? [h('div', { class: 'section-title' }, 'Who it\'s for'), splitBox] : addPeopleCard(t, () => expenseSheet(e, opts)),
     h('button', { class: 'primary', onclick: async (ev) => {
       const nums = (ins) => Object.fromEntries(Object.entries(ins).map(([u, x]) => [u, +x.value || 0]).filter(([, n]) => n));
       const body = { title: title.value, amount: amount.value, currency: cur.value, category: cat.value, date: date.value };
