@@ -86,7 +86,8 @@
     { id: 'tabi', name: 'Tabi', desc: 'Trips: plans, bookings, costs', glyph: '旅', bg: '#0F766E', fg: '#FFFFFF', http: 5080, https: 8446 },
     { id: 'sekai', name: 'Sekai', desc: 'Manga, novels, anime and more', glyph: '世', bg: '#161719', fg: '#D0EC91' },
   ];
-  const appUrl = (a) => (a.id === 'sekai' ? `http://${host}/` : secure ? `https://${host}:${a.https}/` : `http://${host}:${a.http}/`);
+  // Your Sekai is served over https on the server's Tailscale name (tailscale serve on 443).
+  const appUrl = (a) => (a.id === 'sekai' ? `${host.endsWith('.ts.net') ? 'https' : 'http'}://${host}/` : secure ? `https://${host}:${a.https}/` : `http://${host}:${a.http}/`);
   // owner: the server's owner sees every app. Anyone else sees this app, their own Sekai (if they have one)
   // and any apps listed in also (e.g. a mate's Sekai linked to Tabi).
   function appList({ current, owner, sekai, also = [] }) {
