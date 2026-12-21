@@ -1749,7 +1749,8 @@ def cost_added(conn, tid, eid):
 @app.get("/api/me/alerts")
 def get_alerts():
     return jsonify({"topic": user_setting(me(), "ntfy_topic"), "costs": user_setting(me(), "alert_costs", "1") == "1",
-                    "travel": user_setting(me(), "alert_travel", "1") == "1", "morning": user_setting(me(), "alert_morning", "1") == "1"})
+                    "travel": user_setting(me(), "alert_travel", "1") == "1", "morning": user_setting(me(), "alert_morning", "1") == "1",
+                    "budget": user_setting(me(), "alert_budget", "1") == "1"})
 
 
 @app.put("/api/me/alerts")
@@ -1760,7 +1761,8 @@ def put_alerts():
     if topic and (not 6 <= len(topic) <= 64 or not all(c.isalnum() or c in "-_" for c in topic)):
         return bad("A topic is 6-64 letters, numbers, - or _.")
     for k, v in (("ntfy_topic", topic), ("alert_costs", "1" if data.get("costs") else "0"),
-                 ("alert_travel", "1" if data.get("travel") else "0"), ("alert_morning", "1" if data.get("morning") else "0")):
+                 ("alert_travel", "1" if data.get("travel") else "0"), ("alert_morning", "1" if data.get("morning") else "0"),
+                 ("alert_budget", "1" if data.get("budget", True) else "0")):
         conn.execute("INSERT INTO user_settings (user_id, key, value) VALUES (?, ?, ?) ON CONFLICT(user_id, key) DO UPDATE SET value = excluded.value",
                      (me(), k, v))
     conn.commit()
@@ -1773,6 +1775,56 @@ def test_alert():
     if not topic:
         return bad("Add your ntfy topic first.")
     return jsonify({"ok": True}) if ntfy(topic, "Tabi", "Reminders work. ✈️", "white_check_mark") else bad("ntfy didn't take it. Check the topic.", 502)
+
+
+def _spent_by_person(t, expenses, members, rates, upto):
+    """Each person's share of the costs so far (up to and including `upto`), in the trip's local currency."""
+    local = t["local_currency"]
+    rate = 1 if local == t["home_currency"] else (t["fx_manual"] or (rates["rates"].get(local) if rates else None))
+    out = {u: 0.0 for u in members}
+    if not rate:
+        return None
+    for e in expenses:
+        if (e["date"] or e["created_at"][:10]) > upto:
+            continue
+        _, sh = _parts(e, members)
+        for u, a in sh.items():
+            v = to_home(a, e["currency"], t, rates)
+            if v is not None and u in out:
+                out[u] += v * rate
+    return out
+
+
+def budget_tonight(conn, t, today):
+    """The nightly message for each person on a trip with a daily budget: today, the trip so far, and everyone's running totals."""
+    expenses = db.rows(conn.execute("SELECT * FROM expenses WHERE trip_id = ?", (t["id"],)))
+    for e in expenses:
+        e["split"] = json.loads(e["split"])
+    people = _members(conn, t["id"])
+    members = [m["id"] for m in people]
+    rates = fx_rates(t["home_currency"])
+    totals = _spent_by_person(t, expenses, members, rates, today)
+    cur = t["local_currency"]
+    day_n = (date.fromisoformat(today) - date.fromisoformat(t["start_date"])).days + 1
+    sent = 0
+    for m in people:
+        g.uid = m["id"]  # _budget works out "my" share
+        b = _budget(t, expenses, members, rates)
+        if not b:
+            continue
+        left = b["daily"] - b["today"]
+        title = f"💴 Day {day_n}: {money_text(b['today'], cur)} of {money_text(b['daily'], cur)}"
+        lines = [f"{money_text(-left, cur)} over today's budget." if left < 0 else f"{money_text(left, cur)} under today's budget."]
+        if b.get("spent") is not None:
+            diff = b["allowed"] - b["spent"]
+            lines.append(f"Trip so far: {money_text(b['spent'], cur)} of {money_text(b['allowed'], cur)} "
+                         f"({money_text(abs(diff), cur)} {'left' if diff >= 0 else 'over'}).")
+        if totals and len(people) > 1:
+            lines.append("Everyone so far: " + " · ".join(
+                f"{'You' if p['id'] == m['id'] else p['display_name']} {money_text(totals[p['id']], cur)}" for p in people))
+        if notify_user(conn, m["id"], title, "\n".join(lines), "moneybag", "budget"):
+            sent += 1
+    return sent
 
 
 def _once(conn, key):
@@ -1818,6 +1870,13 @@ def remind():
             msg = "\n".join(moves + plan) or "Nothing planned yet. Enjoy the day."
             for u in members:
                 notify_user(conn, u, f"Day {n}{' in ' + day['city'] if day and day['city'] else ''}", msg, "sunrise", "morning")
+        # Budget, each night of the trip at 21:00: today's spending against the daily budget, the trip so far, everyone's totals
+        if (t["daily_budget"] and t["start_date"] and t["start_date"] <= today <= (t["end_date"] or today)
+                and now.hour >= 21 and _once(conn, f"budget:{t['id']}:{today}")):
+            try:
+                budget_tonight(conn, t, today)
+            except Exception as e:
+                print(f"Budget alert: {e}")
     conn.commit()
     conn.close()
 

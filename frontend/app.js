@@ -942,7 +942,7 @@ async function openSettings(start) {
       body: () => { drawPeople(); return [peopleBox, inviteBox]; } },
     'You',
     { id: 'you', title: 'You', icon: 'you', summary: `${state.me.display_name} · @${state.me.username}`, body: youPage },
-    { id: 'reminders', title: 'Phone reminders', icon: 'bell', summary: 'Costs, departures and the morning plan', body: () => alertsBox() },
+    { id: 'reminders', title: 'Phone reminders', icon: 'bell', summary: 'Costs, departures, the morning plan and the budget', body: () => alertsBox() },
     'App',
     Suite.appearance(),
     st.is_admin ? Suite.update({ what: 'Tabi' }) : null,
@@ -983,11 +983,12 @@ function alertsBox() {
   api('/api/me/alerts').then((a) => {
     const topic = input('text', a.topic, { maxlength: 64, autocapitalize: 'none', placeholder: 'e.g. finlay-tabi-7k2q' });
     const costs = check('When someone else adds a cost', a.costs), travel = check('2 hours before flights, trains and tickets', a.travel),
-      morning = check('Each morning of the trip: the day\'s plan and check-outs', a.morning);
+      morning = check('Each morning of the trip: the day\'s plan and check-outs', a.morning),
+      budget = check('Each night of the trip at 9pm: today\'s spending against the daily budget, and everyone\'s totals so far', a.budget);
     box.append(h('p', { class: 'hint' }, 'Install the ntfy app, subscribe to a topic name only you know, and put the same name here.'),
-      field('ntfy topic', topic), costs.el, travel.el, morning.el,
+      field('ntfy topic', topic), costs.el, travel.el, morning.el, budget.el,
       h('div', { class: 'btn-row' },
-        h('button', { class: 'secondary', onclick: () => run(() => api('/api/me/alerts', { method: 'PUT', body: { topic: topic.value, costs: costs.box.checked, travel: travel.box.checked, morning: morning.box.checked } }), 'Saved.') }, 'Save'),
+        h('button', { class: 'secondary', onclick: () => run(() => api('/api/me/alerts', { method: 'PUT', body: { topic: topic.value, costs: costs.box.checked, travel: travel.box.checked, morning: morning.box.checked, budget: budget.box.checked } }), 'Saved.') }, 'Save'),
         h('button', { class: 'secondary', onclick: () => run(() => api('/api/me/alerts/test', { method: 'POST' }), 'Sent. Check your phone.') }, 'Send a test')));
   }).catch((e) => box.append(h('p', { class: 'hint' }, e.message)));
   return box;
