@@ -84,6 +84,7 @@
     { id: 'yotei', name: 'Yotei', desc: 'Your week: uni, Tesco, gym, plans', glyph: '予', bg: '#3730A3', fg: '#FFFFFF', http: 5050, https: 8443 },
     { id: 'kintore', name: 'Kintore', desc: 'Gym workouts and progress', glyph: '筋', bg: '#C2410C', fg: '#FFFFFF', http: 5070, https: 8445 },
     { id: 'tabi', name: 'Tabi', desc: 'Trips: plans, bookings, costs', glyph: '旅', bg: '#0F766E', fg: '#FFFFFF', http: 5080, https: 8446 },
+    { id: 'kakeibo', name: 'Kakeibo', desc: 'Money: budgets, spending, statements', glyph: '家', bg: '#A15C07', fg: '#FFFFFF', http: 5090, https: 8447 },
     { id: 'sekai', name: 'Sekai', desc: 'Manga, novels, anime and more', glyph: '世', bg: '#161719', fg: '#D0EC91' },
   ];
   // Your Sekai is served over https on the server's Tailscale name (tailscale serve on 443).
@@ -190,7 +191,7 @@
     return {
       id: 'update', title: 'Update', icon: 'update', summary: 'Get the latest version of every app',
       body: () => {
-        const status = el('p', { class: 'hint' }, `Updates Yotei, Kintore, Tabi, Sekai and the hub on the server. It also happens by itself every night at 04:00.`);
+        const status = el('p', { class: 'hint' }, `Updates Yotei, Kintore, Tabi, Kakeibo, Sekai and the hub on the server. It also happens by itself every night at 04:00.`);
         const log = el('pre', { class: 'suite-log' }); log.hidden = true;
         const get = async (path, method = 'GET') => {
           const r = await fetch(path, { method, credentials: 'same-origin' });
