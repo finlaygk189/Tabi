@@ -544,6 +544,8 @@ function renderBookings() {
     if (await run(() => api(`/api/trips/${t.id}/todos`, { method: 'POST', body: { text: todo.value } }))) reload();
   };
   todo.addEventListener('keydown', (e) => { if (e.key === 'Enter') addTodo(); });
+  const packBox = h('div', {});
+  drawPacking(t, packBox);
   fill(view,
     h('button', { class: 'primary', onclick: () => bookingSheet(null) }, '+ Add a booking'),
     h('div', { class: 'section-title' }, 'Booked'),
@@ -562,7 +564,35 @@ function renderBookings() {
         const r = await run(() => api(`/api/trips/${t.id}/todos/template`, { method: 'POST', body: { name: k } }));
         if (r) { toast(r.added ? `Added ${r.added} to do${r.added === 1 ? '' : 's'}.` : 'You already have all of those.'); reload(); }
       } }, `+ ${l}`))),
+    packBox,
     h('p', { class: 'hint', style: 'margin:14px 2px' }, 'Tip: open Tabi once with signal before you fly. It keeps a copy of the trip, so bookings and reference numbers still show with no signal.'));
+}
+
+// Your own packing list (Jack has his own). It fills itself in three weeks before the trip, with extras for the
+// place and, once there's a forecast, the weather.
+async function drawPacking(t, box, data) {
+  const p = data || await api(`/api/trips/${t.id}/packing`).catch(() => null);
+  if (!p) { fill(box, h('div', { class: 'section-title' }, 'Your packing'), h('p', { class: 'hint' }, 'Couldn\'t load your packing list. It needs a connection the first time.')); return; }
+  const redraw = (d) => drawPacking(t, box, d);
+  const add = h('input', { class: 'search', type: 'text', placeholder: 'Add something to pack', maxlength: 120, 'aria-label': 'Add something to pack' });
+  const addIt = async () => { if (!add.value.trim()) return; const d = await run(() => api(`/api/trips/${t.id}/packing`, { method: 'POST', body: { text: add.value } })); if (d) redraw(d); };
+  add.addEventListener('keydown', (e) => { if (e.key === 'Enter') addIt(); });
+  const others = t.members && t.members.length > 1;
+  const title = `Your packing${p.total ? ` (${p.packed} of ${p.total} packed)` : ''}`;
+  const bar = p.total ? h('div', { class: 'pack-bar', role: 'img', 'aria-label': `${p.packed} of ${p.total} packed` }, h('span', { style: `width:${Math.round(100 * p.packed / p.total)}%` })) : null;
+  fill(box,
+    h('div', { class: 'section-title' }, title),
+    h('div', { class: 'card' },
+      bar,
+      !p.total && p.fills_in != null ? h('p', { class: 'hint' }, `This fills itself in ${p.fills_in === 0 ? 'today' : `${p.fills_in} day${p.fills_in === 1 ? '' : 's'} from now`}, three weeks before you go, with the basics, things for where you're going and, nearer the time, the weather.`) : null,
+      p.items.map((x) => h('div', { class: `todo${x.packed ? ' done' : ''}` },
+        h('button', { class: 'tick-sm', 'aria-pressed': String(!!x.packed), 'aria-label': x.packed ? `Not packed: ${x.text}` : `Packed: ${x.text}`,
+          onclick: async () => { const d = await run(() => api(`/api/packing/${x.id}`, { method: 'PUT', body: { packed: !x.packed } })); if (d) redraw(d); } }, '✓'),
+        h('span', { class: 't' }, x.text, x.why === 'forecast' ? h('span', { class: 'small muted' }, ' · for the forecast') : null),
+        h('button', { class: 'link', 'aria-label': `Remove ${x.text}`, onclick: async () => { const d = await run(() => api(`/api/packing/${x.id}`, { method: 'DELETE' })); if (d) redraw(d); } }, '✕'))),
+      h('div', { class: 'copy-box', style: 'margin-top:8px' }, add, h('button', { class: 'secondary', onclick: addIt }, 'Add')),
+      !p.filled ? h('button', { class: 'chip', style: 'margin-top:8px', onclick: async () => { const d = await run(() => api(`/api/trips/${t.id}/packing/fill`, { method: 'POST' })); if (d) { toast(`Added ${d.total} things to pack.`); redraw(d); } } }, '🎒 Fill it in now') : null),
+    others ? h('p', { class: 'hint', style: 'margin:6px 2px 0' }, 'Only you see this list. Everyone on the trip has their own.') : null);
 }
 
 function bookingSheet(b) {

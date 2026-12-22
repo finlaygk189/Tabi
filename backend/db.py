@@ -134,6 +134,25 @@ CREATE TABLE IF NOT EXISTS todos (
     position INTEGER NOT NULL DEFAULT 0
 );
 
+-- Each person's own packing list for a trip (unlike to-dos, which the whole trip shares).
+CREATE TABLE IF NOT EXISTS packing (
+    id INTEGER PRIMARY KEY,
+    trip_id INTEGER NOT NULL REFERENCES trips(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    text TEXT NOT NULL,
+    packed INTEGER NOT NULL DEFAULT 0,
+    why TEXT,
+    position INTEGER NOT NULL DEFAULT 0
+);
+-- When Tabi filled someone's list by itself, so things they delete don't come back.
+CREATE TABLE IF NOT EXISTS packing_filled (
+    trip_id INTEGER NOT NULL REFERENCES trips(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    filled_at TEXT,
+    weather_at TEXT,
+    PRIMARY KEY (trip_id, user_id)
+);
+
 -- Cards to show people: a phrase or a place's name and address in the local language.
 CREATE TABLE IF NOT EXISTS phrases (
     id INTEGER PRIMARY KEY,

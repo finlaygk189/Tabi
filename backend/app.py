@@ -1299,6 +1299,10 @@ def today_summary():
     out = {"id": t["id"], "name": t["name"], "emoji": t["emoji"], "start": t["start_date"], "end": t["end_date"]}
     if t["start_date"] > today:
         out["days_until"] = (date.fromisoformat(t["start_date"]) - date.fromisoformat(today)).days
+        _pack_fill(conn, t, me())
+        p = _pack_out(conn, t, me())
+        nxt = next((i["text"] for i in p["items"] if not i["packed"]), None)
+        out["packing"] = {"packed": p["packed"], "total": p["total"], "fills_in": p["fills_in"], "next": nxt}
         return jsonify({"trip": out})
     end = t["end_date"] or t["start_date"]
     out["day"] = (date.fromisoformat(today) - date.fromisoformat(t["start_date"])).days + 1
@@ -1543,6 +1547,156 @@ def add_checklist(tid):
             conn.execute("INSERT INTO todos (trip_id, text, position) VALUES (?, ?, ?)", (tid, text_, pos))
     conn.commit()
     return jsonify({"added": added})
+
+
+# ---------- Packing: everyone's own list, filled in by itself three weeks before the trip ----------
+
+PACK_DAYS = 21  # how long before a trip the list fills itself in
+PACK_BASE = ["Passport", "Phone charger and power bank", "Headphones", "Bank cards (two, kept apart)", "Some cash in the local money",
+             "Toiletries", "Medicines and plasters", "Comfortable walking shoes", "Day bag", "Reusable water bottle",
+             "Copies of bookings and documents (saved offline)", "Pyjamas", "Underwear and socks"]
+PACK_PLACES = {  # by the trip's local currency
+    "CNY": ["Plug adapter (China: types A, C and I)", "Pocket tissues and hand gel (many toilets have no paper)",
+            "Phone with Alipay, WeChat and a VPN ready"],
+    "JPY": ["Plug adapter (Japan: type A)", "Coin purse (lots of yen coins)", "Small towel (few hand dryers)"],
+    "EUR": ["Plug adapter (Europe: type C)"], "USD": ["Plug adapter (USA: type A or B)"],
+    "AUD": ["Plug adapter (Australia: type I)", "Sun cream and a hat"],
+}
+
+
+def _days_until(t):
+    if not t["start_date"]:
+        return None
+    return (date.fromisoformat(t["start_date"]) - now_local().date()).days
+
+
+def _pack_add(conn, tid, uid, texts, why=None):
+    have = {r[0].lower() for r in conn.execute("SELECT text FROM packing WHERE trip_id = ? AND user_id = ?", (tid, uid))}
+    pos = conn.execute("SELECT COALESCE(MAX(position), 0) FROM packing WHERE trip_id = ? AND user_id = ?", (tid, uid)).fetchone()[0]
+    added = 0
+    for text_ in texts:
+        if text_.lower() in have:
+            continue
+        pos += 1
+        added += 1
+        have.add(text_.lower())
+        conn.execute("INSERT INTO packing (trip_id, user_id, text, why, position) VALUES (?, ?, ?, ?, ?)", (tid, uid, text_, why, pos))
+    return added
+
+
+def _forecast_extras(tid):
+    """Things to pack for the forecast in the trip's cities (only once it's within about two weeks)."""
+    try:
+        wx = weather(tid).get_json() or {}
+    except Exception:
+        return []
+    if not wx:
+        return []
+    days = list(wx.values())
+    out = []
+    if any((d.get("rain") or 0) >= 50 for d in days):
+        out.append("Umbrella or rain jacket")
+    if any(d.get("min") is not None and d["min"] <= 5 for d in days):
+        out.append("Warm coat, hat and gloves")
+    if any(d.get("max") is not None and d["max"] >= 27 for d in days):
+        out += ["Sun cream, sunglasses and a hat", "Light, cool clothes"]
+    return out
+
+
+def _pack_fill(conn, t, uid, force=False):
+    """Fill this person's list once the trip is three weeks away (or now, if asked), and add weather bits once there's a forecast."""
+    until = _days_until(t)
+    if until is None or (until < -1 and not force):
+        return
+    st = conn.execute("SELECT * FROM packing_filled WHERE trip_id = ? AND user_id = ?", (t["id"], uid)).fetchone()
+    stamp = now_local().isoformat(timespec="minutes")
+    if not (st and st["filled_at"]) and (force or until <= PACK_DAYS):
+        texts = list(PACK_BASE)
+        if t["end_date"]:
+            n = (date.fromisoformat(t["end_date"]) - date.fromisoformat(t["start_date"])).days + 1
+            texts.insert(6, f"Clothes for {n} day{'s' if n != 1 else ''} (or fewer, if you'll wash)")
+        texts += PACK_PLACES.get(t["local_currency"], [])
+        _pack_add(conn, t["id"], uid, texts)
+        conn.execute("INSERT INTO packing_filled (trip_id, user_id, filled_at) VALUES (?, ?, ?) "
+                     "ON CONFLICT(trip_id, user_id) DO UPDATE SET filled_at = excluded.filled_at", (t["id"], uid, stamp))
+        st = conn.execute("SELECT * FROM packing_filled WHERE trip_id = ? AND user_id = ?", (t["id"], uid)).fetchone()
+    if st and st["filled_at"] and not st["weather_at"] and until <= 14:
+        extras = _forecast_extras(t["id"])
+        if extras:
+            _pack_add(conn, t["id"], uid, extras, "forecast")
+            conn.execute("UPDATE packing_filled SET weather_at = ? WHERE trip_id = ? AND user_id = ?", (stamp, t["id"], uid))
+    conn.commit()
+
+
+def _pack_out(conn, t, uid):
+    items = db.rows(conn.execute("SELECT id, text, packed, why FROM packing WHERE trip_id = ? AND user_id = ? ORDER BY packed, position, id",
+                                 (t["id"], uid)))
+    st = conn.execute("SELECT filled_at FROM packing_filled WHERE trip_id = ? AND user_id = ?", (t["id"], uid)).fetchone()
+    until = _days_until(t)
+    return {"items": items, "packed": sum(1 for i in items if i["packed"]), "total": len(items),
+            "filled": bool(st and st["filled_at"]),
+            "fills_in": max(0, until - PACK_DAYS) if until is not None and not (st and st["filled_at"]) and until > PACK_DAYS else None}
+
+
+@app.get("/api/trips/<int:tid>/packing")
+def get_packing(tid):
+    t = need_trip(tid)
+    conn = db.get_db()
+    _pack_fill(conn, t, me())
+    return jsonify(_pack_out(conn, t, me()))
+
+
+@app.post("/api/trips/<int:tid>/packing/fill")
+def fill_packing(tid):
+    t = need_trip(tid)
+    conn = db.get_db()
+    _pack_fill(conn, t, me(), force=True)
+    return jsonify(_pack_out(conn, t, me()))
+
+
+@app.post("/api/trips/<int:tid>/packing")
+def add_packing(tid):
+    t = need_trip(tid)
+    text_ = (body().get("text") or "").strip()
+    if not text_ or len(text_) > 120:
+        return bad("Type what to pack (120 characters at most).")
+    conn = db.get_db()
+    if not _pack_add(conn, tid, me(), [text_]):
+        return bad("That's already on your list.")
+    conn.commit()
+    return jsonify(_pack_out(conn, t, me())), 201
+
+
+def _own_pack(pid):
+    row = db.get_db().execute("SELECT * FROM packing WHERE id = ? AND user_id = ?", (pid, me())).fetchone()
+    if not row:
+        raise LookupError
+    return row
+
+
+@app.put("/api/packing/<int:pid>")
+def edit_packing(pid):
+    row = _own_pack(pid)
+    data = body()
+    conn = db.get_db()
+    if "packed" in data:
+        conn.execute("UPDATE packing SET packed = ? WHERE id = ?", (1 if data["packed"] else 0, pid))
+    if "text" in data:
+        text_ = (data.get("text") or "").strip()
+        if not text_ or len(text_) > 120:
+            return bad("Type what to pack (120 characters at most).")
+        conn.execute("UPDATE packing SET text = ? WHERE id = ?", (text_, pid))
+    conn.commit()
+    return jsonify(_pack_out(conn, need_trip(row["trip_id"]), me()))
+
+
+@app.delete("/api/packing/<int:pid>")
+def delete_packing(pid):
+    row = _own_pack(pid)
+    conn = db.get_db()
+    conn.execute("DELETE FROM packing WHERE id = ?", (pid,))
+    conn.commit()
+    return jsonify(_pack_out(conn, need_trip(row["trip_id"]), me()))
 
 
 # ---------- Phrase cards ----------
